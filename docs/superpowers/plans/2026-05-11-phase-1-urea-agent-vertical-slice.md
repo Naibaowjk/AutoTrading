@@ -27,7 +27,7 @@
 - `autotrading/agents/tradingagents_bridge.py`: mapping from TradingAgents futures schema into parent `OrderIntent`.
 - `autotrading/reporting.py`: Markdown/JSON report generation.
 - `autotrading/cli.py`: `doctor` and `paper-demo` CLI commands.
-- `TradingAgents/tradingagents/agents/futures_schemas.py`: minimal futures structured output models inside the submodule.
+- `TradingAgents/tradingagents/futures_schemas.py`: minimal futures structured output models inside the submodule. This lives at the submodule package root so importing the schema does not trigger `tradingagents.agents.__init__` and its heavier LangChain dependencies.
 - `tests/`: pytest suite for all Phase 1 behavior.
 
 ## Task 1: Repository and Parent Package Skeleton
@@ -1038,7 +1038,7 @@ git commit -m "feat: add paper broker adapter"
 ## Task 6: TradingAgents Futures Schema Bridge
 
 **Files:**
-- Create: `TradingAgents/tradingagents/agents/futures_schemas.py`
+- Create: `TradingAgents/tradingagents/futures_schemas.py`
 - Create: `autotrading/agents/__init__.py`
 - Create: `autotrading/agents/tradingagents_bridge.py`
 - Create: `tests/test_tradingagents_bridge.py`
@@ -1052,7 +1052,7 @@ from decimal import Decimal
 
 from autotrading.agents.tradingagents_bridge import convert_futures_intent
 from autotrading.domain import Direction, IntentAction, OffsetFlag
-from tradingagents.agents.futures_schemas import FuturesAction, FuturesOrderIntent
+from tradingagents.futures_schemas import FuturesAction, FuturesOrderIntent
 
 
 def test_convert_tradingagents_futures_intent_to_runtime_intent():
@@ -1088,7 +1088,7 @@ Expected: FAIL because futures schemas and bridge do not exist.
 
 - [ ] **Step 3: Add minimal futures schemas inside TradingAgents**
 
-Create `TradingAgents/tradingagents/agents/futures_schemas.py`:
+Create `TradingAgents/tradingagents/futures_schemas.py`:
 
 ```python
 from __future__ import annotations
@@ -1136,7 +1136,7 @@ Create `autotrading/agents/tradingagents_bridge.py`:
 from __future__ import annotations
 
 from autotrading.domain import Direction, IntentAction, OffsetFlag, OrderIntent, OrderType
-from tradingagents.agents.futures_schemas import FuturesAction, FuturesOrderIntent
+from tradingagents.futures_schemas import FuturesAction, FuturesOrderIntent
 
 
 _ACTION_MAP: dict[FuturesAction, tuple[IntentAction, Direction, OffsetFlag]] = {
@@ -1190,7 +1190,7 @@ Run inside the submodule:
 
 ```bash
 cd TradingAgents
-git add tradingagents/agents/futures_schemas.py
+git add tradingagents/futures_schemas.py
 git commit -m "feat: add futures order intent schema"
 cd ..
 ```
@@ -1355,7 +1355,7 @@ from autotrading.events import Event, EventType
 from autotrading.journal import JsonlEventJournal
 from autotrading.reporting import write_daily_report
 from autotrading.risk import RiskGateway, RiskLimits
-from tradingagents.agents.futures_schemas import FuturesAction, FuturesOrderIntent
+from tradingagents.futures_schemas import FuturesAction, FuturesOrderIntent
 
 app = typer.Typer(help="AutoTrading CLI")
 
