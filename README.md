@@ -85,18 +85,67 @@ autotrading environment ok
 预期输出：
 
 ```text
-paper demo complete: run/paper-demo
+paper demo complete: run/paper-demo/<run-id>
 ```
 
-生成文件：
+默认每次运行都会创建一个独立 run 目录，避免多次 demo 混在同一个 `events.jsonl` 里。生成文件：
 
 ```text
-run/paper-demo/events.jsonl
-run/paper-demo/reports/paper-UR609-paper.md
-run/paper-demo/reports/paper-UR609-paper.json
+run/paper-demo/<run-id>/events.jsonl
+run/paper-demo/<run-id>/reports/paper-UR609-paper.md
+run/paper-demo/<run-id>/reports/paper-UR609-paper.json
+```
+
+指定固定 run id：
+
+```bash
+./scripts/autotrading paper-demo \
+  --output-dir run/paper-demo \
+  --run-id smoke \
+  --instrument-id UR609 \
+  --price 1888 \
+  --action open-long \
+  --quantity 1
+```
+
+可选动作：
+
+- `open-long`
+- `open-short`
+- `wait`
+
+如果想沿用旧行为，直接写入 `--output-dir` 而不是创建子目录，可以加 `--append`：
+
+```bash
+./scripts/autotrading paper-demo --output-dir run/paper-demo --append
 ```
 
 这些运行产物在 `.gitignore` 中被忽略，不会提交到 git。
+
+## CTP 配置检查
+
+当前已经有 CTP 配置模型和 adapter 方法面，但还没有真实连接柜台。你可以先检查示例配置结构：
+
+```bash
+./scripts/autotrading ctp doctor --config config/ctp.example.yml
+```
+
+预期输出会包含：
+
+```text
+ctp config ok
+password: ***
+auth_code: ***
+```
+
+示例配置只是样例，不是真实账号。真实配置请放在 ignored 文件中，例如：
+
+```text
+config/ctp.yml
+config/ctp.local.yml
+```
+
+这些文件已被 `.gitignore` 忽略，不会提交到 git。
 
 ## 如何测试
 
@@ -107,12 +156,12 @@ run/paper-demo/reports/paper-UR609-paper.json
 当前期望结果：
 
 ```text
-15 passed
+22 passed
 ```
 
 ## 关于真实账号和 CTP
 
-当前版本没有接入 CTP，所以不需要：
+当前版本可以校验 CTP 配置结构，但不会连接真实 CTP，所以运行 demo 仍然不需要：
 
 - BrokerID
 - 行情前置地址
@@ -131,7 +180,7 @@ run/paper-demo/reports/paper-UR609-paper.json
 - 模拟标的：命令行 `--instrument-id`
 - 模拟风险限制：最多 1 手、多空限额和日亏损阈值都在本地代码里写死用于 demo
 
-后续接入国泰君安 CTP 时，账号信息必须放在本地 ignored 配置文件或环境变量中，不能提交到 git，也不建议直接贴到聊天里。
+后续接入国泰君安 CTP 时，账号信息必须放在本地 ignored 配置文件或环境变量中，不能提交到 git，也不建议直接贴到聊天里。现在 `ctp doctor` 只做字段校验和脱敏输出。
 
 ## 安全边界
 
@@ -170,14 +219,13 @@ docs/superpowers/plans/2026-05-11-phase-1-urea-agent-vertical-slice.md
 
 ## 后续阶段
 
-建议下一阶段是 Phase 2：CTP 配置校验和 adapter 方法面。
+当前 Phase 2 已完成配置校验和 adapter 方法面。下一阶段建议做 Phase 2.1：CTP 仿真连接前置准备。
 
-Phase 2 目标：
+Phase 2.1 目标：
 
-- 增加本地 CTP 配置模板
-- 校验 BrokerID、前置地址、InvestorID、AppID、AuthCode 等字段
-- 建立 CTP adapter 接口骨架
-- 先实现连接前配置检查和错误提示
-- 拿到参数后再做 CTP 仿真登录、行情订阅、查询、报单、撤单和回报归一化
+- 确认使用 `ctpbee` 还是 OpenCTP 的具体 Python 包
+- 新增依赖隔离和导入探测
+- 实现 CTP adapter 的登录前 dry-run
+- 拿到参数后做 CTP 仿真登录、行情订阅、查询、报单、撤单和回报归一化
 
 实盘不会默认开启。没有完整 CTP 配置、完整硬风控配置和显式实盘解锁时，系统应拒绝进入 live 模式。
