@@ -11,6 +11,9 @@ htmlcov/
 .env
 .env.*
 !.env.example
+config/*.local.yml
+config/ctp.yml
+config/risk.yml
 
 .superpowers/
 data/

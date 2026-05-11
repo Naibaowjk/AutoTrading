@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field, field_validator
+
+from autotrading.domain import RuntimeMode
+
+
+class CtpConfig(BaseModel):
+    mode: RuntimeMode
+    broker_id: str = Field(min_length=1)
+    investor_id: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+    app_id: str = Field(min_length=1)
+    auth_code: str = Field(min_length=1)
+    market_front: str = Field(min_length=1)
+    trade_front: str = Field(min_length=1)
+    product_info: str | None = None
+
+    @field_validator("mode")
+    @classmethod
+    def require_ctp_mode(cls, mode: RuntimeMode) -> RuntimeMode:
+        if mode not in {RuntimeMode.CTP_SIM, RuntimeMode.LIVE}:
+            raise ValueError("CTP config mode must be ctp_sim or live")
+        return mode
+
+    def safe_summary(self) -> dict[str, Any]:
+        data = self.model_dump(mode="json")
+        data["password"] = "***"
+        data["auth_code"] = "***"
+        return data
+
+
+class RiskConfig(BaseModel):
+    allowed_instruments: set[str] = Field(min_length=1)
+    max_daily_loss: Decimal = Field(gt=Decimal("0"))
+    max_long_qty: int = Field(ge=0)
+    max_short_qty: int = Field(ge=0)
+    max_margin_used: Decimal = Field(ge=Decimal("0"))
+    max_orders_per_day: int = Field(ge=0)
+    live_unlocked: bool = False
+
+
+def load_ctp_config(path: str | Path) -> CtpConfig:
+    return CtpConfig.model_validate(_read_yaml(path))
+
+
+def load_risk_config(path: str | Path) -> RiskConfig:
+    return RiskConfig.model_validate(_read_yaml(path))
+
+
+def _read_yaml(path: str | Path) -> dict[str, Any]:
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Config file must contain a YAML mapping: {path}")
+    return data
