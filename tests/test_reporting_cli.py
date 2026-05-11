@@ -78,3 +78,31 @@ def test_paper_demo_cli_writes_isolated_run_report(tmp_path):
     assert "2 手" in text
     assert "未连接 CTP" in text
     assert (run_dir / "events.jsonl").exists()
+
+
+def test_ctp_doctor_masks_secrets(tmp_path):
+    config_path = tmp_path / "ctp.yml"
+    config_path.write_text(
+        """
+mode: ctp_sim
+broker_id: "9999"
+investor_id: "demo_user"
+password: "demo_password"
+app_id: "simnow_client_test"
+auth_code: "0000000000000000"
+market_front: "tcp://180.168.146.187:10211"
+trade_front: "tcp://180.168.146.187:10201"
+product_info: "autotrading"
+""".strip(),
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["ctp", "doctor", "--config", str(config_path)])
+
+    assert result.exit_code == 0
+    assert "ctp config ok" in result.stdout
+    assert "demo_password" not in result.stdout
+    assert "0000000000000000" not in result.stdout
+    assert "***" in result.stdout
+    assert "9999" in result.stdout

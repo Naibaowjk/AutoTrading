@@ -9,6 +9,7 @@ import typer
 
 from autotrading.agents.tradingagents_bridge import convert_futures_intent
 from autotrading.broker.paper import PaperBrokerAdapter
+from autotrading.config import load_ctp_config
 from autotrading.domain import AccountSnapshot
 from autotrading.events import Event, EventType
 from autotrading.journal import JsonlEventJournal
@@ -17,6 +18,8 @@ from autotrading.risk import RiskGateway, RiskLimits
 from tradingagents.futures_schemas import FuturesAction, FuturesOrderIntent
 
 app = typer.Typer(help="AutoTrading CLI")
+ctp_app = typer.Typer(help="CTP configuration and adapter commands")
+app.add_typer(ctp_app, name="ctp")
 
 
 class DemoAction(StrEnum):
@@ -28,6 +31,14 @@ class DemoAction(StrEnum):
 @app.command()
 def doctor() -> None:
     typer.echo("autotrading environment ok")
+
+
+@ctp_app.command("doctor")
+def ctp_doctor(config: Path = typer.Option(..., "--config", help="CTP YAML config path")) -> None:
+    ctp_config = load_ctp_config(config)
+    typer.echo("ctp config ok")
+    for key, value in ctp_config.safe_summary().items():
+        typer.echo(f"{key}: {value}")
 
 
 @app.command("paper-demo")
