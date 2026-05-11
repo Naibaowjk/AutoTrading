@@ -5,18 +5,26 @@ from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import typer
 
 from autotrading.agents.tradingagents_bridge import convert_futures_intent
 from autotrading.broker.ctp import CtpBrokerAdapter
 from autotrading.broker.paper import PaperBrokerAdapter
-from autotrading.config import CtpConfig, load_ctp_config
-from autotrading.domain import AccountSnapshot, PositionSnapshot
+from autotrading.config import CtpConfig, load_ctp_config, load_risk_config
+from autotrading.domain import AccountSnapshot, PositionSnapshot, RuntimeMode
 from autotrading.events import Event, EventType
 from autotrading.journal import JsonlEventJournal
-from autotrading.reporting import write_daily_report
+from autotrading.logging_utils import configure_daily_file_logger
+from autotrading.reporting import write_analysis_report, write_daily_report
 from autotrading.risk import RiskGateway, RiskLimits
+from tradingagents.futures.urea import (
+    FuturesAccountContext,
+    FuturesMarketSnapshot,
+    UreaFundamentalSnapshot,
+    build_urea_daily_analysis,
+)
 from tradingagents.futures_schemas import FuturesAction, FuturesOrderIntent
 
 app = typer.Typer(help="AutoTrading CLI")
@@ -28,6 +36,11 @@ class DemoAction(StrEnum):
     OPEN_LONG = "open-long"
     OPEN_SHORT = "open-short"
     WAIT = "wait"
+
+
+class AccountSource(StrEnum):
+    PAPER = "paper"
+    CTP = "ctp"
 
 
 @app.command()
@@ -64,6 +77,112 @@ def ctp_account(config: Path = typer.Option(..., "--config", help="CTP YAML conf
 def ctp_positions(config: Path = typer.Option(..., "--config", help="CTP YAML config path")) -> None:
     positions = _run_ctp_query(config, lambda adapter: adapter.query_positions())
     _print_position_snapshots(positions)
+
+
+@app.command("daily-analysis")
+def daily_analysis(
+    output_dir: Path = typer.Option(Path("run/daily-analysis"), help="Output directory"),
+    log_dir: Path = typer.Option(Path("logs"), help="Daily log directory"),
+    run_id: str | None = typer.Option(None, help="Run id. Defaults to Asia/Shanghai timestamp."),
+    append: bool = typer.Option(False, help="Append directly into output-dir instead of creating a child run directory."),
+    trading_day: str | None = typer.Option(None, help="Trading day in YYYY-MM-DD. Defaults to Asia/Shanghai today."),
+    instrument_id: str = typer.Option("UR609", help="Urea futures contract"),
+    price: str = typer.Option("1888", help="Latest futures price input"),
+    previous_close: str | None = typer.Option(None, help="Previous close price"),
+    spot_price: str | None = typer.Option(None, help="Urea spot price input"),
+    basis: str | None = typer.Option(None, help="Spot minus futures basis input"),
+    account_source: AccountSource = typer.Option(AccountSource.PAPER, help="Account snapshot source"),
+    ctp_config: Path = typer.Option(Path("config/ctp.yml"), help="CTP config used when account-source=ctp"),
+    risk_config: Path = typer.Option(Path("config/risk.yml"), help="Risk config path"),
+) -> None:
+    local_day = trading_day or _today_shanghai()
+    actual_run_id = run_id or datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%dT%H%M%S%z")
+    run_dir = output_dir if append else output_dir / actual_run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    logger = configure_daily_file_logger(log_dir=log_dir, trading_day=local_day)
+    logger.info("daily-analysis start run_id=%s instrument_id=%s account_source=%s", actual_run_id, instrument_id, account_source)
+    journal = JsonlEventJournal(run_dir / "events.jsonl")
+
+    account, positions = _load_analysis_account_context(
+        account_source=account_source,
+        ctp_config_path=ctp_config,
+        logger=logger,
+    )
+    journal.append(Event(type=EventType.ACCOUNT, payload=account.model_dump(mode="json")))
+    for position in positions:
+        journal.append(Event(type=EventType.POSITION, payload=position.model_dump(mode="json")))
+
+    market = FuturesMarketSnapshot(
+        instrument_id=instrument_id,
+        trading_day=local_day,
+        last_price=Decimal(price),
+        previous_close=_optional_decimal(previous_close),
+        spot_price=_optional_decimal(spot_price),
+        basis=_optional_decimal(basis),
+        data_source=_analysis_data_source(previous_close, spot_price, basis),
+    )
+    journal.append(Event(type=EventType.MARKET, payload=market.model_dump(mode="json")))
+
+    position_context = _position_context_for_instrument(positions, instrument_id)
+    analysis_account = FuturesAccountContext(
+        equity=account.equity,
+        available=account.available,
+        margin_used=account.margin_used,
+        daily_pnl=account.daily_pnl,
+        long_qty=position_context.long_qty,
+        short_qty=position_context.short_qty,
+    )
+    fundamentals = UreaFundamentalSnapshot(
+        risk_notes=[
+            "程序化交易报备未完成前，本系统仅输出分析，禁止自动下单。",
+            "当前 CLI 只生成订单意图和风控记录，不发送 CTP 报单请求。",
+        ],
+    )
+    analysis_report = build_urea_daily_analysis(
+        market=market,
+        account=analysis_account,
+        fundamentals=fundamentals,
+    )
+    runtime_intent = convert_futures_intent(analysis_report.order_intent, source="tradingagents_urea_daily")
+    journal.append(Event(type=EventType.AGENT_DECISION, payload=runtime_intent.model_dump(mode="json")))
+
+    limits = _load_risk_limits(risk_config)
+    risk_decision = RiskGateway(limits).evaluate(
+        runtime_intent,
+        account=account,
+        current_long_qty=position_context.long_qty,
+        current_short_qty=position_context.short_qty,
+        orders_today=0,
+        mode=account.mode.value,
+    )
+    journal.append(
+        Event(
+            type=EventType.RISK_APPROVED if risk_decision.approved else EventType.RISK_REJECTED,
+            payload=risk_decision.model_dump(mode="json"),
+        )
+    )
+
+    events = list(journal.read_all())
+    outputs = write_analysis_report(
+        report_dir=run_dir / "reports",
+        report=analysis_report,
+        events=events,
+        run_id=actual_run_id,
+    )
+    journal.append(
+        Event(
+            type=EventType.REPORT_WRITTEN,
+            payload={
+                "markdown_path": str(outputs.markdown_path),
+                "json_path": str(outputs.json_path),
+            },
+        )
+    )
+    logger.info("daily-analysis complete report=%s json=%s", outputs.markdown_path, outputs.json_path)
+    typer.echo(f"daily analysis complete: {run_dir}")
+    typer.echo(f"report: {outputs.markdown_path}")
+    typer.echo(f"log: {Path(log_dir) / (local_day + '.log')}")
 
 
 @app.command("paper-demo")
@@ -232,6 +351,73 @@ def _format_decimal(value: Decimal | None) -> str:
     if value is None:
         return "-"
     return str(value)
+
+
+def _today_shanghai() -> str:
+    return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
+
+
+def _optional_decimal(value: str | None) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    return Decimal(value)
+
+
+def _analysis_data_source(previous_close: str | None, spot_price: str | None, basis: str | None) -> str:
+    sources = ["manual"]
+    if previous_close is not None:
+        sources.append("previous_close")
+    if spot_price is not None:
+        sources.append("spot")
+    if basis is not None:
+        sources.append("basis")
+    return "+".join(sources)
+
+
+def _load_analysis_account_context(
+    *,
+    account_source: AccountSource,
+    ctp_config_path: Path,
+    logger: Any,
+) -> tuple[AccountSnapshot, list[PositionSnapshot]]:
+    if account_source == AccountSource.CTP:
+        logger.info("querying CTP account snapshot config=%s", ctp_config_path)
+        return _run_ctp_query(ctp_config_path, lambda adapter: (adapter.query_account(), adapter.query_positions()))
+    logger.info("using paper account snapshot")
+    return (
+        AccountSnapshot(
+            trading_day="paper",
+            equity=Decimal("100000"),
+            available=Decimal("100000"),
+            margin_used=Decimal("0"),
+            daily_pnl=Decimal("0"),
+            mode=RuntimeMode.PAPER,
+        ),
+        [],
+    )
+
+
+def _position_context_for_instrument(
+    positions: list[PositionSnapshot],
+    instrument_id: str,
+) -> PositionSnapshot:
+    for position in positions:
+        if position.instrument_id == instrument_id:
+            return position
+    return PositionSnapshot(instrument_id=instrument_id)
+
+
+def _load_risk_limits(path: Path) -> RiskLimits:
+    config = load_risk_config(path)
+    return RiskLimits(
+        max_daily_loss=config.max_daily_loss,
+        max_long_qty=config.max_long_qty,
+        max_short_qty=config.max_short_qty,
+        max_margin_used=config.max_margin_used,
+        max_orders_per_day=config.max_orders_per_day,
+        live_unlocked=config.live_unlocked,
+        allowed_instruments=config.allowed_instruments,
+    )
 
 
 if __name__ == "__main__":

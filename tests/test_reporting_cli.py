@@ -6,7 +6,13 @@ from typer.testing import CliRunner
 from autotrading.domain import AccountSnapshot, PositionSnapshot, RuntimeMode
 from autotrading.cli import app
 from autotrading.events import Event, EventType
-from autotrading.reporting import write_daily_report
+from autotrading.reporting import write_analysis_report, write_daily_report
+from tradingagents.futures.urea import (
+    FuturesAccountContext,
+    FuturesMarketSnapshot,
+    UreaFundamentalSnapshot,
+    build_urea_daily_analysis,
+)
 
 
 def test_write_daily_report_creates_markdown_and_json(tmp_path):
@@ -23,6 +29,31 @@ def test_write_daily_report_creates_markdown_and_json(tmp_path):
     assert outputs.markdown_path.exists()
     assert outputs.json_path.exists()
     assert "UR609" in outputs.markdown_path.read_text(encoding="utf-8")
+
+
+def test_write_analysis_report_creates_markdown_and_json(tmp_path):
+    report = build_urea_daily_analysis(
+        market=FuturesMarketSnapshot(
+            instrument_id="UR609",
+            trading_day="2026-05-12",
+            last_price=Decimal("1888"),
+            data_source="manual",
+        ),
+        account=FuturesAccountContext(
+            equity=Decimal("100000"),
+            available=Decimal("100000"),
+            margin_used=Decimal("0"),
+        ),
+        fundamentals=UreaFundamentalSnapshot(),
+    )
+    events = [Event(type=EventType.AGENT_DECISION, payload=report.order_intent.model_dump(mode="json"))]
+
+    outputs = write_analysis_report(report_dir=tmp_path, report=report, events=events, run_id="unit")
+
+    assert outputs.markdown_path.exists()
+    assert outputs.json_path.exists()
+    assert "尿素期货日频 Agent 分析报告" in outputs.markdown_path.read_text(encoding="utf-8")
+    assert "UR609" in outputs.json_path.read_text(encoding="utf-8")
 
 
 def test_paper_demo_cli_runs_and_writes_outputs(tmp_path):

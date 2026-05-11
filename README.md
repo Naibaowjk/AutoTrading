@@ -125,6 +125,40 @@ run/paper-demo/<run-id>/reports/paper-UR609-paper.json
 
 这些运行产物在 `.gitignore` 中被忽略，不会提交到 git。
 
+## 生成每日尿素 Agent 分析报告
+
+`daily-analysis` 会调用本地 `TradingAgents` submodule 里的尿素期货日频分析模块，生成事件日志、每日日志和 Markdown/JSON 报告。默认使用纸账户，不连接 CTP，不下单。
+
+```bash
+./scripts/autotrading daily-analysis \
+  --trading-day 2026-05-12 \
+  --instrument-id UR609 \
+  --price 1888 \
+  --account-source paper
+```
+
+生成文件：
+
+```text
+logs/2026-05-12.log
+run/daily-analysis/<run-id>/events.jsonl
+run/daily-analysis/<run-id>/reports/2026-05-12-UR609-analysis.md
+run/daily-analysis/<run-id>/reports/2026-05-12-UR609-analysis.json
+```
+
+如果你已经填好 `config/ctp.yml`，并且只想把真实资金和持仓作为报告输入，可以改成：
+
+```bash
+./scripts/autotrading daily-analysis \
+  --trading-day 2026-05-12 \
+  --instrument-id UR609 \
+  --price 1888 \
+  --account-source ctp \
+  --ctp-config config/ctp.yml
+```
+
+这一版仍然只查询资金/持仓和生成分析，不会发送 CTP 报单、撤单或改单请求。由于当前行情仍来自命令行手工输入，报告会标记数据质量；在数据不足或报备未完成时，TradingAgents 会输出 `wait`。
+
 ## CTP 资金和持仓查询
 
 先复制一份本地配置：

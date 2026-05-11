@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from autotrading.events import Event, EventType
+from tradingagents.futures.urea import UreaDailyAnalysisReport
 
 
 class ReportOutputs(BaseModel):
@@ -78,6 +79,41 @@ def write_daily_report(
                 "mode": mode,
                 "run_id": run_id,
                 "summary": summary,
+                "events": [event.model_dump(mode="json") for event in events],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return ReportOutputs(markdown_path=markdown_path, json_path=json_path)
+
+
+def write_analysis_report(
+    *,
+    report_dir: str | Path,
+    report: UreaDailyAnalysisReport,
+    events: list[Event],
+    run_id: str | None = None,
+) -> ReportOutputs:
+    report_path = Path(report_dir)
+    report_path.mkdir(parents=True, exist_ok=True)
+    stem = f"{report.trading_day}-{report.instrument_id}-analysis"
+    markdown_path = report_path / f"{stem}.md"
+    json_path = report_path / f"{stem}.json"
+
+    event_lines = ["", "## 事件索引", ""]
+    for event in events:
+        event_lines.append(f"- `{event.type.value}`: `{event.event_id}`")
+    markdown_path.write_text(report.markdown + "\n".join(event_lines) + "\n", encoding="utf-8")
+    json_path.write_text(
+        json.dumps(
+            {
+                "trading_day": report.trading_day,
+                "instrument_id": report.instrument_id,
+                "run_id": run_id,
+                "analysis": report.model_dump(mode="json"),
                 "events": [event.model_dump(mode="json") for event in events],
             },
             ensure_ascii=False,
