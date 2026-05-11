@@ -7,3 +7,6 @@ auth_code: "0000000000000000"
 market_front: "tcp://180.168.146.187:10211"
 trade_front: "tcp://180.168.146.187:10201"
 product_info: "autotrading"
+flow_dir: "data/ctp-flow"
+query_timeout_seconds: 20
+settlement_confirm: true

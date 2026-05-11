@@ -1,10 +1,11 @@
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
-from autotrading.broker.ctp import CtpBrokerAdapter
+from autotrading.broker.ctp import CtpBrokerAdapter, _map_ctp_account, _map_ctp_positions
 from autotrading.config import CtpConfig
-from autotrading.domain import RuntimeMode
+from autotrading.domain import AccountSnapshot, PositionSnapshot, RuntimeMode
 
 
 def make_ctp_config() -> CtpConfig:
@@ -25,16 +26,133 @@ def test_ctp_adapter_exposes_validated_config():
     adapter = CtpBrokerAdapter(make_ctp_config())
 
     assert adapter.config.broker_id == "9999"
-    with pytest.raises(NotImplementedError, match="Phase 2"):
-        adapter.connect()
 
 
-def test_ctp_adapter_runtime_methods_are_explicitly_unimplemented():
-    adapter = CtpBrokerAdapter(make_ctp_config())
+class FakeGateway:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.account = AccountSnapshot(
+            trading_day="20260512",
+            equity=Decimal("100000"),
+            available=Decimal("90000"),
+            margin_used=Decimal("10000"),
+            daily_pnl=Decimal("12.5"),
+            mode=RuntimeMode.CTP_SIM,
+        )
+        self.positions = [
+            PositionSnapshot(
+                instrument_id="UR609",
+                long_qty=2,
+                short_qty=1,
+                long_available=2,
+                short_available=1,
+                long_avg_price=Decimal("1888"),
+                short_avg_price=Decimal("1895"),
+            )
+        ]
 
-    with pytest.raises(NotImplementedError, match="Phase 2"):
-        adapter.query_account()
-    with pytest.raises(NotImplementedError, match="Phase 2"):
+    def connect(self) -> None:
+        self.calls.append("connect")
+
+    def disconnect(self) -> None:
+        self.calls.append("disconnect")
+
+    def query_account(self) -> AccountSnapshot:
+        self.calls.append("query_account")
+        return self.account
+
+    def query_positions(self) -> list[PositionSnapshot]:
+        self.calls.append("query_positions")
+        return self.positions
+
+
+def test_ctp_adapter_delegates_queries_to_gateway():
+    gateway = FakeGateway()
+    adapter = CtpBrokerAdapter(make_ctp_config(), gateway=gateway)
+
+    adapter.connect()
+    account = adapter.query_account()
+    positions = adapter.query_positions()
+    adapter.disconnect()
+
+    assert account.available == Decimal("90000")
+    assert positions[0].instrument_id == "UR609"
+    assert gateway.calls == ["connect", "query_account", "query_positions", "disconnect"]
+
+
+def test_ctp_adapter_order_methods_remain_blocked_until_live_phase():
+    adapter = CtpBrokerAdapter(make_ctp_config(), gateway=FakeGateway())
+
+    with pytest.raises(NotImplementedError, match="order submission"):
         adapter.submit_order(  # type: ignore[arg-type]
             object()
         )
+
+
+def test_map_ctp_account_to_domain_snapshot():
+    raw = SimpleNamespace(
+        TradingDay="20260512",
+        Balance=100000.25,
+        Available=88000.5,
+        CurrMargin=12000.75,
+        PositionProfit=-25.5,
+        CloseProfit=40,
+    )
+
+    account = _map_ctp_account(raw, mode=RuntimeMode.LIVE)
+
+    assert account.trading_day == "20260512"
+    assert account.equity == Decimal("100000.25")
+    assert account.available == Decimal("88000.5")
+    assert account.margin_used == Decimal("12000.75")
+    assert account.daily_pnl == Decimal("14.5")
+    assert account.mode == RuntimeMode.LIVE
+
+
+def test_map_ctp_positions_aggregates_long_and_short_rows():
+    rows = [
+        SimpleNamespace(
+            InstrumentID="UR609",
+            PosiDirection="2",
+            Position=3,
+            LongFrozen=1,
+            ShortFrozen=0,
+            OpenCost=Decimal("5664"),
+        ),
+        SimpleNamespace(
+            InstrumentID="UR609",
+            PosiDirection="2",
+            Position=1,
+            LongFrozen=0,
+            ShortFrozen=0,
+            OpenCost=Decimal("1888"),
+        ),
+        SimpleNamespace(
+            InstrumentID="UR609",
+            PosiDirection="3",
+            Position=2,
+            LongFrozen=0,
+            ShortFrozen=1,
+            OpenCost=Decimal("3790"),
+        ),
+        SimpleNamespace(
+            InstrumentID="UR610",
+            PosiDirection="3",
+            Position=0,
+            LongFrozen=0,
+            ShortFrozen=0,
+            OpenCost=Decimal("0"),
+        ),
+    ]
+
+    positions = _map_ctp_positions(rows)
+
+    assert len(positions) == 1
+    position = positions[0]
+    assert position.instrument_id == "UR609"
+    assert position.long_qty == 4
+    assert position.short_qty == 2
+    assert position.long_available == 3
+    assert position.short_available == 1
+    assert position.long_avg_price == Decimal("1888")
+    assert position.short_avg_price == Decimal("1895")

@@ -4,13 +4,15 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 import typer
 
 from autotrading.agents.tradingagents_bridge import convert_futures_intent
+from autotrading.broker.ctp import CtpBrokerAdapter
 from autotrading.broker.paper import PaperBrokerAdapter
-from autotrading.config import load_ctp_config
-from autotrading.domain import AccountSnapshot
+from autotrading.config import CtpConfig, load_ctp_config
+from autotrading.domain import AccountSnapshot, PositionSnapshot
 from autotrading.events import Event, EventType
 from autotrading.journal import JsonlEventJournal
 from autotrading.reporting import write_daily_report
@@ -39,6 +41,29 @@ def ctp_doctor(config: Path = typer.Option(..., "--config", help="CTP YAML confi
     typer.echo("ctp config ok")
     for key, value in ctp_config.safe_summary().items():
         typer.echo(f"{key}: {value}")
+
+
+@ctp_app.command("snapshot")
+def ctp_snapshot(config: Path = typer.Option(..., "--config", help="CTP YAML config path")) -> None:
+    def query(adapter: Any) -> tuple[AccountSnapshot, list[PositionSnapshot]]:
+        return adapter.query_account(), adapter.query_positions()
+
+    account, positions = _run_ctp_query(config, query)
+    _print_account_snapshot(account)
+    typer.echo("")
+    _print_position_snapshots(positions)
+
+
+@ctp_app.command("account")
+def ctp_account(config: Path = typer.Option(..., "--config", help="CTP YAML config path")) -> None:
+    account = _run_ctp_query(config, lambda adapter: adapter.query_account())
+    _print_account_snapshot(account)
+
+
+@ctp_app.command("positions")
+def ctp_positions(config: Path = typer.Option(..., "--config", help="CTP YAML config path")) -> None:
+    positions = _run_ctp_query(config, lambda adapter: adapter.query_positions())
+    _print_position_snapshots(positions)
 
 
 @app.command("paper-demo")
@@ -155,6 +180,58 @@ def paper_demo(
         )
     )
     typer.echo(f"paper demo complete: {run_dir}")
+
+
+def _make_ctp_adapter(config: CtpConfig) -> CtpBrokerAdapter:
+    return CtpBrokerAdapter(config)
+
+
+def _run_ctp_query(config_path: Path, query: Any) -> Any:
+    ctp_config = load_ctp_config(config_path)
+    adapter = _make_ctp_adapter(ctp_config)
+    adapter.connect()
+    try:
+        return query(adapter)
+    finally:
+        adapter.disconnect()
+
+
+def _print_account_snapshot(account: AccountSnapshot) -> None:
+    typer.echo("资金账户")
+    typer.echo(f"交易日: {account.trading_day}")
+    typer.echo(f"模式: {account.mode}")
+    typer.echo(f"权益: {_format_decimal(account.equity)}")
+    typer.echo(f"可用资金: {_format_decimal(account.available)}")
+    typer.echo(f"占用保证金: {_format_decimal(account.margin_used)}")
+    typer.echo(f"当日盈亏: {_format_decimal(account.daily_pnl)}")
+
+
+def _print_position_snapshots(positions: list[PositionSnapshot]) -> None:
+    typer.echo("持仓")
+    if not positions:
+        typer.echo("无持仓")
+        return
+    typer.echo("合约 | 多头 | 空头 | 多头可用 | 空头可用 | 多头均价 | 空头均价")
+    for position in positions:
+        typer.echo(
+            " | ".join(
+                [
+                    position.instrument_id,
+                    str(position.long_qty),
+                    str(position.short_qty),
+                    str(position.long_available),
+                    str(position.short_available),
+                    _format_decimal(position.long_avg_price),
+                    _format_decimal(position.short_avg_price),
+                ]
+            )
+        )
+
+
+def _format_decimal(value: Decimal | None) -> str:
+    if value is None:
+        return "-"
+    return str(value)
 
 
 if __name__ == "__main__":

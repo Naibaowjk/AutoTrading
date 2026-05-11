@@ -1,7 +1,9 @@
 from pathlib import Path
+from decimal import Decimal
 
 from typer.testing import CliRunner
 
+from autotrading.domain import AccountSnapshot, PositionSnapshot, RuntimeMode
 from autotrading.cli import app
 from autotrading.events import Event, EventType
 from autotrading.reporting import write_daily_report
@@ -106,3 +108,108 @@ product_info: "autotrading"
     assert "0000000000000000" not in result.stdout
     assert "***" in result.stdout
     assert "9999" in result.stdout
+
+
+class FakeCtpAdapter:
+    def __init__(self, positions: list[PositionSnapshot] | None = None) -> None:
+        self.calls: list[str] = []
+        self.account = AccountSnapshot(
+            trading_day="20260512",
+            equity=Decimal("100000.25"),
+            available=Decimal("88000.5"),
+            margin_used=Decimal("12000.75"),
+            daily_pnl=Decimal("14.5"),
+            mode=RuntimeMode.CTP_SIM,
+        )
+        self.positions = positions if positions is not None else [
+            PositionSnapshot(
+                instrument_id="UR609",
+                long_qty=4,
+                short_qty=2,
+                long_available=3,
+                short_available=1,
+                long_avg_price=Decimal("1888"),
+                short_avg_price=Decimal("1895"),
+            )
+        ]
+
+    def connect(self) -> None:
+        self.calls.append("connect")
+
+    def disconnect(self) -> None:
+        self.calls.append("disconnect")
+
+    def query_account(self) -> AccountSnapshot:
+        self.calls.append("query_account")
+        return self.account
+
+    def query_positions(self) -> list[PositionSnapshot]:
+        self.calls.append("query_positions")
+        return self.positions
+
+
+def write_ctp_config(path: Path) -> None:
+    path.write_text(
+        """
+mode: ctp_sim
+broker_id: "9999"
+investor_id: "demo_user"
+password: "demo_password"
+app_id: "simnow_client_test"
+auth_code: "0000000000000000"
+market_front: "tcp://180.168.146.187:10211"
+trade_front: "tcp://180.168.146.187:10201"
+product_info: "autotrading"
+""".strip(),
+        encoding="utf-8",
+    )
+
+
+def test_ctp_snapshot_cli_queries_account_and_positions(monkeypatch, tmp_path):
+    config_path = tmp_path / "ctp.yml"
+    write_ctp_config(config_path)
+    adapter = FakeCtpAdapter()
+    monkeypatch.setattr("autotrading.cli._make_ctp_adapter", lambda config: adapter)
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["ctp", "snapshot", "--config", str(config_path)])
+
+    assert result.exit_code == 0
+    assert "资金账户" in result.stdout
+    assert "持仓" in result.stdout
+    assert "UR609" in result.stdout
+    assert "100000.25" in result.stdout
+    assert "demo_password" not in result.stdout
+    assert "0000000000000000" not in result.stdout
+    assert adapter.calls == ["connect", "query_account", "query_positions", "disconnect"]
+
+
+def test_ctp_account_cli_prints_only_account(monkeypatch, tmp_path):
+    config_path = tmp_path / "ctp.yml"
+    write_ctp_config(config_path)
+    adapter = FakeCtpAdapter()
+    monkeypatch.setattr("autotrading.cli._make_ctp_adapter", lambda config: adapter)
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["ctp", "account", "--config", str(config_path)])
+
+    assert result.exit_code == 0
+    assert "资金账户" in result.stdout
+    assert "可用资金" in result.stdout
+    assert "持仓" not in result.stdout
+    assert adapter.calls == ["connect", "query_account", "disconnect"]
+
+
+def test_ctp_positions_cli_prints_empty_positions(monkeypatch, tmp_path):
+    config_path = tmp_path / "ctp.yml"
+    write_ctp_config(config_path)
+    adapter = FakeCtpAdapter(positions=[])
+    monkeypatch.setattr("autotrading.cli._make_ctp_adapter", lambda config: adapter)
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["ctp", "positions", "--config", str(config_path)])
+
+    assert result.exit_code == 0
+    assert "持仓" in result.stdout
+    assert "无持仓" in result.stdout
+    assert adapter.calls == ["connect", "query_positions", "disconnect"]

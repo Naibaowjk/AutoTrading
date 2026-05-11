@@ -2,7 +2,7 @@
 
 这是一个面向国内期货的自动交易项目，目标是交易郑州商品交易所尿素期货，并逐步接入国泰君安期货 CTP。系统的核心思路不是传统量化工具，而是用本地 `TradingAgents/` submodule 作为 Agent 决策框架，让 Agent 基于行情、账户、持仓、订单、风控状态和复盘记忆做交易决策。
 
-当前阶段已经完成 Phase 1：纸交易最小闭环。它不会连接真实 CTP，也不会使用任何真实账号信息。
+当前阶段已经完成纸交易最小闭环，以及 CTP 登录后查询资金和持仓的第一条真实链路。`paper-demo` 不会连接真实 CTP；`ctp snapshot/account/positions` 会按你的本地配置连接 CTP，但只查询，不下单。
 
 ## 当前能力
 
@@ -29,6 +29,9 @@ TradingAgents 期货意图
 - `TradingAgents` 内的最小期货 schema
 - 父项目到 `TradingAgents` futures intent 的桥接层
 - `paper-demo` 命令和本地日报输出
+- OpenCTP 交易前置登录
+- CTP 资金账户查询
+- CTP 持仓查询
 
 ## 目录结构
 
@@ -122,12 +125,37 @@ run/paper-demo/<run-id>/reports/paper-UR609-paper.json
 
 这些运行产物在 `.gitignore` 中被忽略，不会提交到 git。
 
-## CTP 配置检查
+## CTP 资金和持仓查询
 
-当前已经有 CTP 配置模型和 adapter 方法面，但还没有真实连接柜台。你可以先检查示例配置结构：
+先复制一份本地配置：
 
 ```bash
-./scripts/autotrading ctp doctor --config config/ctp.example.yml
+cp config/ctp.example.yml config/ctp.yml
+```
+
+然后编辑 `config/ctp.yml`，填入你自己的国泰君安 CTP 参数：
+
+```yaml
+mode: live                         # 仿真写 ctp_sim，真实账户写 live
+broker_id: "你的 BrokerID"
+investor_id: "你的资金账号/投资者代码"
+password: "你的交易密码"
+app_id: "你的 AppID"
+auth_code: "你的 AuthCode"
+market_front: "tcp://行情前置地址:端口"
+trade_front: "tcp://交易前置地址:端口"
+product_info: "autotrading"
+flow_dir: "data/ctp-flow"
+query_timeout_seconds: 20
+settlement_confirm: true
+```
+
+`config/ctp.yml` 已经被 `.gitignore` 忽略，不会提交到 git。不要把真实密码、AuthCode、前置地址贴到聊天或提交记录里。
+
+先检查配置结构和脱敏输出：
+
+```bash
+./scripts/autotrading ctp doctor --config config/ctp.yml
 ```
 
 预期输出会包含：
@@ -138,14 +166,25 @@ password: ***
 auth_code: ***
 ```
 
-示例配置只是样例，不是真实账号。真实配置请放在 ignored 文件中，例如：
+查询资金和持仓：
 
-```text
-config/ctp.yml
-config/ctp.local.yml
+```bash
+./scripts/autotrading ctp snapshot --config config/ctp.yml
 ```
 
-这些文件已被 `.gitignore` 忽略，不会提交到 git。
+只查询资金：
+
+```bash
+./scripts/autotrading ctp account --config config/ctp.yml
+```
+
+只查询持仓：
+
+```bash
+./scripts/autotrading ctp positions --config config/ctp.yml
+```
+
+这些命令会真实连接 `trade_front` 并登录 CTP，会按配置执行结算单确认，然后调用 CTP 的资金和持仓查询接口。当前不会发出任何报单、撤单或改单请求。
 
 ## 如何测试
 
@@ -156,12 +195,12 @@ config/ctp.local.yml
 当前期望结果：
 
 ```text
-22 passed
+all tests passed
 ```
 
 ## 关于真实账号和 CTP
 
-当前版本可以校验 CTP 配置结构，但不会连接真实 CTP，所以运行 demo 仍然不需要：
+运行纸交易 demo 仍然不需要：
 
 - BrokerID
 - 行情前置地址
@@ -180,7 +219,9 @@ config/ctp.local.yml
 - 模拟标的：命令行 `--instrument-id`
 - 模拟风险限制：最多 1 手、多空限额和日亏损阈值都在本地代码里写死用于 demo
 
-后续接入国泰君安 CTP 时，账号信息必须放在本地 ignored 配置文件或环境变量中，不能提交到 git，也不建议直接贴到聊天里。现在 `ctp doctor` 只做字段校验和脱敏输出。
+`ctp snapshot/account/positions` 会使用 `config/ctp.yml` 里的真实信息连接 CTP。因为仓库和聊天里没有你的账号参数，我只能验证代码路径、依赖、字段映射和 CLI dry-run；真实登录结果需要你在自己的电脑上用本地配置执行命令确认。
+
+如果在非交易时段、前置地址错误、AppID/AuthCode 不匹配、柜台要求额外终端认证，CTP 可能会返回登录失败或超时。此时命令会直接报出 CTP 的 ErrorID/ErrorMsg，密码和 AuthCode 不会打印。
 
 ## 安全边界
 
@@ -219,13 +260,14 @@ docs/superpowers/plans/2026-05-11-phase-1-urea-agent-vertical-slice.md
 
 ## 后续阶段
 
-当前 Phase 2 已完成配置校验和 adapter 方法面。下一阶段建议做 Phase 2.1：CTP 仿真连接前置准备。
+当前 Phase 2 已经完成 OpenCTP 依赖、配置校验、交易前置登录、结算确认、资金查询、持仓查询。下一阶段建议做 Phase 2.2：CTP 行情和交易事件归一化。
 
-Phase 2.1 目标：
+Phase 2.2 目标：
 
-- 确认使用 `ctpbee` 还是 OpenCTP 的具体 Python 包
-- 新增依赖隔离和导入探测
-- 实现 CTP adapter 的登录前 dry-run
-- 拿到参数后做 CTP 仿真登录、行情订阅、查询、报单、撤单和回报归一化
+- 行情前置登录和尿素合约行情订阅
+- 订单查询、成交查询和回报归一化
+- 报单、撤单的硬风控前置校验
+- 交易日志和日报接入真实资金/持仓快照
+- TradingAgents 决策输入接入真实账户、持仓、行情和复盘记忆
 
 实盘不会默认开启。没有完整 CTP 配置、完整硬风控配置和显式实盘解锁时，系统应拒绝进入 live 模式。

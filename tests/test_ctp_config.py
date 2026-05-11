@@ -28,8 +28,60 @@ product_info: "autotrading"
 
     assert config.mode == RuntimeMode.CTP_SIM
     assert config.broker_id == "9999"
+    assert config.flow_dir == "data/ctp-flow"
+    assert config.query_timeout_seconds == 20
+    assert config.settlement_confirm is True
     assert config.safe_summary()["password"] == "***"
     assert config.safe_summary()["auth_code"] == "***"
+
+
+def test_load_ctp_config_accepts_runtime_fields(tmp_path):
+    path = tmp_path / "ctp.yml"
+    path.write_text(
+        """
+mode: live
+broker_id: "2071"
+investor_id: "real_user"
+password: "real_password"
+app_id: "client_app"
+auth_code: "client_auth_code"
+market_front: "tcp://md"
+trade_front: "tcp://td"
+product_info: "autotrading"
+flow_dir: "run/ctp-flow"
+query_timeout_seconds: 12
+settlement_confirm: false
+""".strip(),
+        encoding="utf-8",
+    )
+
+    config = load_ctp_config(path)
+
+    assert config.mode == RuntimeMode.LIVE
+    assert config.flow_dir == "run/ctp-flow"
+    assert config.query_timeout_seconds == 12
+    assert config.settlement_confirm is False
+
+
+def test_ctp_config_rejects_non_positive_query_timeout(tmp_path):
+    path = tmp_path / "ctp.yml"
+    path.write_text(
+        """
+mode: ctp_sim
+broker_id: "9999"
+investor_id: "demo_user"
+password: "demo_password"
+app_id: "simnow_client_test"
+auth_code: "0000000000000000"
+market_front: "tcp://md"
+trade_front: "tcp://td"
+query_timeout_seconds: 0
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValidationError):
+        load_ctp_config(path)
 
 
 def test_ctp_config_requires_auth_code(tmp_path):
