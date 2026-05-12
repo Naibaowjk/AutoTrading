@@ -27,8 +27,11 @@ def test_urea_daily_analysis_waits_when_data_quality_is_manual_only():
 
     assert report.order_intent.action == FuturesAction.WAIT
     assert report.order_intent.confidence <= 0.35
+    assert report.analysis_engine == "deterministic_rules"
+    assert report.llm_multi_agent_enabled is False
     assert "数据质量" in report.markdown
     assert "不下单" in report.markdown
+    assert "LLM 多 Agent: 未启用" in report.markdown
 
 
 def test_urea_daily_analysis_renders_futures_sections_with_richer_context():

@@ -52,6 +52,7 @@
 - Test: `tests/test_daily_analysis_cli.py`
 
 - [ ] Write tests that `daily-analysis` writes log, event journal, Markdown report, JSON report.
+- [ ] Write a regression test that `daily-analysis` requires explicit `--price` and does not invent a market price.
 - [ ] Verify tests fail because the command does not exist.
 - [ ] Implement the command with paper default and optional CTP account source.
 - [ ] Verify tests pass.

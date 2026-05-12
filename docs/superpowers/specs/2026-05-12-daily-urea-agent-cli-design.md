@@ -18,7 +18,9 @@ This version does not place orders. It can optionally read CTP account and posit
 
 ## Data Sources
 
-The first implementation accepts explicit CLI market inputs such as `--price`, `--previous-close`, `--spot-price`, and `--basis`. It must label the data source in the report. If only manual/default inputs are available, the TradingAgents report should prefer `wait` and explain that the market data quality is insufficient for live execution.
+The first implementation accepts explicit CLI market inputs such as `--price`, `--previous-close`, `--spot-price`, and `--basis`. `--price` is required; the CLI must never invent a default futures price. It must label the data source in the report. If only manual inputs are available, the TradingAgents report should prefer `wait` and explain that the market data quality is insufficient for live execution.
+
+This version uses a deterministic futures analysis engine inside the local `TradingAgents` submodule. It does not call a live LLM multi-agent graph yet, and every generated report must say so plainly.
 
 ## Safety
 

@@ -87,7 +87,7 @@ def daily_analysis(
     append: bool = typer.Option(False, help="Append directly into output-dir instead of creating a child run directory."),
     trading_day: str | None = typer.Option(None, help="Trading day in YYYY-MM-DD. Defaults to Asia/Shanghai today."),
     instrument_id: str = typer.Option("UR609", help="Urea futures contract"),
-    price: str = typer.Option("1888", help="Latest futures price input"),
+    price: str = typer.Option(..., "--price", help="Required latest futures price input; no default market price is assumed"),
     previous_close: str | None = typer.Option(None, help="Previous close price"),
     spot_price: str | None = typer.Option(None, help="Urea spot price input"),
     basis: str | None = typer.Option(None, help="Spot minus futures basis input"),
@@ -101,7 +101,13 @@ def daily_analysis(
     run_dir.mkdir(parents=True, exist_ok=True)
 
     logger = configure_daily_file_logger(log_dir=log_dir, trading_day=local_day)
-    logger.info("daily-analysis start run_id=%s instrument_id=%s account_source=%s", actual_run_id, instrument_id, account_source)
+    logger.info(
+        "daily-analysis start run_id=%s instrument_id=%s account_source=%s market_source=manual price=%s",
+        actual_run_id,
+        instrument_id,
+        account_source,
+        price,
+    )
     journal = JsonlEventJournal(run_dir / "events.jsonl")
 
     account, positions = _load_analysis_account_context(

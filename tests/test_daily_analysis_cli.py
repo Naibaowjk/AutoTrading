@@ -40,11 +40,41 @@ def test_daily_analysis_cli_writes_log_events_and_reports(tmp_path):
     payload = run_dir / "reports" / "2026-05-12-UR609-analysis.json"
     assert report.exists()
     assert payload.exists()
-    assert "尿素期货日频 Agent 分析报告" in report.read_text(encoding="utf-8")
+    report_text = report.read_text(encoding="utf-8")
+    assert "尿素期货日频 Agent 分析报告" in report_text
+    assert "分析引擎: deterministic_rules" in report_text
+    assert "LLM 多 Agent: 未启用" in report_text
 
     log_path = log_dir / "2026-05-12.log"
     assert log_path.exists()
-    assert "daily-analysis start" in log_path.read_text(encoding="utf-8")
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "daily-analysis start" in log_text
+    assert "price=1888" in log_text
+    assert "market_source=manual" in log_text
+
+
+def test_daily_analysis_cli_requires_explicit_price(tmp_path):
+    runner = CliRunner()
+
+    result = runner.invoke(
+        app,
+        [
+            "daily-analysis",
+            "--output-dir",
+            str(tmp_path / "run"),
+            "--log-dir",
+            str(tmp_path / "logs"),
+            "--trading-day",
+            "2026-05-12",
+            "--instrument-id",
+            "UR609",
+            "--account-source",
+            "paper",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert not (tmp_path / "run").exists()
 
 
 def test_daily_analysis_cli_can_append_into_output_dir(tmp_path):

@@ -127,15 +127,17 @@ run/paper-demo/<run-id>/reports/paper-UR609-paper.json
 
 ## 生成每日尿素 Agent 分析报告
 
-`daily-analysis` 会调用本地 `TradingAgents` submodule 里的尿素期货日频分析模块，生成事件日志、每日日志和 Markdown/JSON 报告。默认使用纸账户，不连接 CTP，不下单。
+`daily-analysis` 会调用本地 `TradingAgents` submodule 里的尿素期货日频分析模块，生成事件日志、每日日志和 Markdown/JSON 报告。当前分析引擎是 `deterministic_rules`，不是实时 LLM 多 Agent 图调用；报告会明确写出 `LLM 多 Agent: 未启用`。默认使用纸账户，不连接 CTP，不下单。
 
 ```bash
 ./scripts/autotrading daily-analysis \
   --trading-day 2026-05-12 \
   --instrument-id UR609 \
-  --price 1888 \
+  --price "1909" \
   --account-source paper
 ```
+
+`--price` 是必填项，系统不会默认假设行情价格。上面的 `1909` 只是命令示例；实际运行前必须替换成你从期货软件、CTP 行情或其他可信行情源核验过的最新价。
 
 生成文件：
 
@@ -152,7 +154,7 @@ run/daily-analysis/<run-id>/reports/2026-05-12-UR609-analysis.json
 ./scripts/autotrading daily-analysis \
   --trading-day 2026-05-12 \
   --instrument-id UR609 \
-  --price 1888 \
+  --price "1909" \
   --account-source ctp \
   --ctp-config config/ctp.yml
 ```
