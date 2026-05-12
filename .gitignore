@@ -11,6 +11,7 @@ htmlcov/
 .env
 .env.*
 !.env.example
+api_key
 config/*.local.yml
 config/ctp.yml
 config/risk.yml
