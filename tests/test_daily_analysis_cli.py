@@ -1,11 +1,9 @@
-from pathlib import Path
-
 from typer.testing import CliRunner
 
 from autotrading.cli import app
 
 
-def test_daily_analysis_cli_writes_log_events_and_reports(tmp_path):
+def test_daily_analysis_cli_rejects_removed_deterministic_path(tmp_path):
     output_dir = tmp_path / "run"
     log_dir = tmp_path / "logs"
     runner = CliRunner()
@@ -31,19 +29,9 @@ def test_daily_analysis_cli_writes_log_events_and_reports(tmp_path):
         ],
     )
 
-    assert result.exit_code == 0
-    assert "daily analysis complete" in result.stdout
-
-    run_dir = output_dir / "unit"
-    assert (run_dir / "events.jsonl").exists()
-    report = run_dir / "reports" / "2026-05-12-UR609-analysis.md"
-    payload = run_dir / "reports" / "2026-05-12-UR609-analysis.json"
-    assert report.exists()
-    assert payload.exists()
-    report_text = report.read_text(encoding="utf-8")
-    assert "尿素期货日频 Agent 分析报告" in report_text
-    assert "分析引擎: deterministic_rules" in report_text
-    assert "LLM 多 Agent: 未启用" in report_text
+    assert result.exit_code == 1
+    assert isinstance(result.exception, NotImplementedError)
+    assert "deterministic urea analysis has been removed" in str(result.exception)
 
     log_path = log_dir / "2026-05-12.log"
     assert log_path.exists()
@@ -96,5 +84,5 @@ def test_daily_analysis_cli_can_append_into_output_dir(tmp_path):
         ],
     )
 
-    assert result.exit_code == 0
-    assert (Path(tmp_path) / "events.jsonl").exists()
+    assert result.exit_code == 1
+    assert isinstance(result.exception, NotImplementedError)

@@ -148,39 +148,9 @@ run/paper-demo/<run-id>/reports/paper-UR609-paper.json
 
 ## 生成每日尿素 Agent 分析报告
 
-`daily-analysis` 会调用本地 `TradingAgents` submodule 里的尿素期货日频分析模块，生成事件日志、每日日志和 Markdown/JSON 报告。当前分析引擎是 `deterministic_rules`，不是实时 LLM 多 Agent 图调用；报告会明确写出 `LLM 多 Agent: 未启用`。默认使用纸账户，不连接 CTP，不下单。
+旧版 `daily-analysis` 的固定规则分析已经移除。下一版会在 Phase 1D 接入真实 LLM 多 Agent runtime：读取 `config/llm.yml`、调用 `TradingAgents` 每日研究图、生成 Markdown/JSON 报告。当前如果直接运行旧命令，会明确报错，避免继续用 deterministic 规则冒充 Agent 决策。
 
-```bash
-./scripts/autotrading daily-analysis \
-  --trading-day 2026-05-12 \
-  --instrument-id UR609 \
-  --price "1909" \
-  --account-source paper
-```
-
-`--price` 是必填项，系统不会默认假设行情价格。上面的 `1909` 只是命令示例；实际运行前必须替换成你从期货软件、CTP 行情或其他可信行情源核验过的最新价。
-
-生成文件：
-
-```text
-logs/2026-05-12.log
-run/daily-analysis/<run-id>/events.jsonl
-run/daily-analysis/<run-id>/reports/2026-05-12-UR609-analysis.md
-run/daily-analysis/<run-id>/reports/2026-05-12-UR609-analysis.json
-```
-
-如果你已经填好 `config/ctp.yml`，并且只想把真实资金和持仓作为报告输入，可以改成：
-
-```bash
-./scripts/autotrading daily-analysis \
-  --trading-day 2026-05-12 \
-  --instrument-id UR609 \
-  --price "1909" \
-  --account-source ctp \
-  --ctp-config config/ctp.yml
-```
-
-这一版仍然只查询资金/持仓和生成分析，不会发送 CTP 报单、撤单或改单请求。由于当前行情仍来自命令行手工输入，报告会标记数据质量；在数据不足或报备未完成时，TradingAgents 会输出 `wait`。
+Phase 1D 完成后，这里会替换为新的 SimNow runtime 命令。旧命令保留在 CLI 中只是为了给出清晰错误，不再生成报告。
 
 ## CTP 资金和持仓查询
 

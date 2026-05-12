@@ -7,11 +7,11 @@ from autotrading.domain import AccountSnapshot, PositionSnapshot, RuntimeMode
 from autotrading.cli import app
 from autotrading.events import Event, EventType
 from autotrading.reporting import write_analysis_report, write_daily_report
-from tradingagents.futures.urea import (
-    FuturesAccountContext,
-    FuturesMarketSnapshot,
-    UreaFundamentalSnapshot,
-    build_urea_daily_analysis,
+from tradingagents.futures.daily_graph import FuturesDailyDecision
+from tradingagents.futures.urea import UreaDailyAnalysisReport
+from tradingagents.futures_schemas import (
+    FuturesDailyPlan,
+    FuturesTriggerCondition,
 )
 
 
@@ -32,27 +32,48 @@ def test_write_daily_report_creates_markdown_and_json(tmp_path):
 
 
 def test_write_analysis_report_creates_markdown_and_json(tmp_path):
-    report = build_urea_daily_analysis(
-        market=FuturesMarketSnapshot(
+    daily_decision = FuturesDailyDecision(
+        instrument_id="UR609",
+        trading_day="2026-05-12",
+        daily_plan=FuturesDailyPlan(
             instrument_id="UR609",
-            trading_day="2026-05-12",
-            last_price=Decimal("1888"),
-            data_source="manual",
+            bias="neutral",
+            thesis="等待真实 LLM 多 Agent 触发",
+            max_exposure_hands=1,
+            key_levels=[Decimal("1900")],
+            invalidation_conditions=["跌破 1880"],
+            triggers=[
+                FuturesTriggerCondition(
+                    name="watch_1900",
+                    expression="last_price >= 1900",
+                    rationale="观察突破",
+                )
+            ],
         ),
-        account=FuturesAccountContext(
-            equity=Decimal("100000"),
-            available=Decimal("100000"),
-            margin_used=Decimal("0"),
-        ),
-        fundamentals=UreaFundamentalSnapshot(),
+        agent_notes=["unit"],
     )
-    events = [Event(type=EventType.AGENT_DECISION, payload=report.order_intent.model_dump(mode="json"))]
+    report = UreaDailyAnalysisReport(
+        instrument_id="UR609",
+        trading_day="2026-05-12",
+        daily_decision=daily_decision,
+        markdown=(
+            "# 尿素期货 LLM 多 Agent 分析报告：UR609\n\n"
+            "- 分析引擎: llm_multi_agent\n"
+            "- LLM 多 Agent: 已启用\n"
+        ),
+    )
+    events = [
+        Event(
+            type=EventType.AGENT_DECISION,
+            payload=daily_decision.model_dump(mode="json"),
+        )
+    ]
 
     outputs = write_analysis_report(report_dir=tmp_path, report=report, events=events, run_id="unit")
 
     assert outputs.markdown_path.exists()
     assert outputs.json_path.exists()
-    assert "尿素期货日频 Agent 分析报告" in outputs.markdown_path.read_text(encoding="utf-8")
+    assert "尿素期货 LLM 多 Agent 分析报告" in outputs.markdown_path.read_text(encoding="utf-8")
     assert "UR609" in outputs.json_path.read_text(encoding="utf-8")
 
 
