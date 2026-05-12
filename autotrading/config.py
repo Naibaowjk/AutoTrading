@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -48,12 +49,31 @@ class RiskConfig(BaseModel):
     live_unlocked: bool = False
 
 
+class LlmConfig(BaseModel):
+    provider: str = Field(min_length=1)
+    deep_model: str = Field(min_length=1)
+    quick_model: str = Field(min_length=1)
+    api_key_env: str = Field(min_length=1)
+    base_url: str | None = None
+    reasoning_effort: str | None = None
+
+    def resolve_api_key(self) -> str:
+        value = os.getenv(self.api_key_env)
+        if not value:
+            raise ValueError(f"Missing required LLM API key env: {self.api_key_env}")
+        return value
+
+
 def load_ctp_config(path: str | Path) -> CtpConfig:
     return CtpConfig.model_validate(_read_yaml(path))
 
 
 def load_risk_config(path: str | Path) -> RiskConfig:
     return RiskConfig.model_validate(_read_yaml(path))
+
+
+def load_llm_config(path: str | Path) -> LlmConfig:
+    return LlmConfig.model_validate(_read_yaml(path))
 
 
 def _read_yaml(path: str | Path) -> dict[str, Any]:
