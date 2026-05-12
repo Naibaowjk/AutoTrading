@@ -6,6 +6,12 @@ from tradingagents.futures_schemas import (
     FuturesOrderIntent,
     FuturesTriggerCondition,
 )
+from tradingagents.futures.models import (
+    FuturesAccountContext,
+    FuturesInstrumentProfile,
+    FuturesMarketContext,
+)
+from tradingagents.futures.profiles import load_profile
 
 
 def test_futures_daily_plan_supports_intraday_triggers() -> None:
@@ -48,3 +54,38 @@ def test_order_intent_accepts_wait_and_trade_actions() -> None:
 
     assert wait_intent.action == FuturesAction.WAIT
     assert long_intent.limit_price == Decimal("1909")
+
+
+def test_load_urea_profile() -> None:
+    profile = load_profile("urea")
+
+    assert profile.product_id == "UR"
+    assert profile.exchange_id == "CZCE"
+    assert "basis" in profile.focus_factors
+
+
+def test_market_context_carries_profile_and_price() -> None:
+    profile = FuturesInstrumentProfile(
+        name="urea",
+        exchange_id="CZCE",
+        product_id="UR",
+        contract_multiplier=20,
+        price_tick=Decimal("1"),
+        focus_factors=["basis"],
+    )
+    market = FuturesMarketContext(
+        instrument_id="UR609",
+        trading_day="2026-05-13",
+        last_price=Decimal("1909"),
+        previous_close=Decimal("1900"),
+        profile=profile,
+    )
+    account = FuturesAccountContext(
+        equity=Decimal("100000"),
+        available=Decimal("90000"),
+        margin_used=Decimal("10000"),
+        daily_pnl=Decimal("0"),
+    )
+
+    assert market.profile.product_id == "UR"
+    assert account.available == Decimal("90000")
