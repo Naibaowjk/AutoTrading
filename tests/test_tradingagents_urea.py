@@ -2,64 +2,88 @@ from decimal import Decimal
 
 from tradingagents.futures.urea import (
     FuturesAccountContext,
-    FuturesMarketSnapshot,
-    UreaFundamentalSnapshot,
-    build_urea_daily_analysis,
+    FuturesMarketContext,
+    load_urea_profile,
+    run_daily_futures_graph,
+    run_intraday_futures_graph,
 )
 from tradingagents.futures_schemas import FuturesAction
 
 
-def test_urea_daily_analysis_waits_when_data_quality_is_manual_only():
-    report = build_urea_daily_analysis(
-        market=FuturesMarketSnapshot(
+class FakeDailyLLM:
+    def invoke(self, prompt: str):
+        class Message:
+            content = (
+                '{"instrument_id":"UR609","bias":"neutral",'
+                '"thesis":"等待盘中确认","max_exposure_hands":1,'
+                '"key_levels":["1900"],"invalidation_conditions":["跌破 1880"],'
+                '"triggers":[{"name":"watch_1900",'
+                '"expression":"last_price >= 1900",'
+                '"rationale":"观察突破"}]}'
+            )
+
+        return Message()
+
+
+class FakeIntradayLLM:
+    def invoke(self, prompt: str):
+        class Message:
+            content = (
+                '{"summary":"等待更清晰流动性",'
+                '"order_intent":{"instrument_id":"UR609","action":"wait",'
+                '"quantity":1,"confidence":0.3,"reason":"执行条件不足"},'
+                '"risk_review":{"approved_for_execution":false,'
+                '"concerns":["缺少成交量确认"],"constraints":[]}}'
+            )
+
+        return Message()
+
+
+def test_urea_profile_is_first_futures_profile() -> None:
+    profile = load_urea_profile()
+
+    assert profile.exchange_id == "CZCE"
+    assert profile.product_id == "UR"
+    assert "basis" in profile.focus_factors
+
+
+def test_urea_daily_graph_uses_llm_multi_agent_path() -> None:
+    decision = run_daily_futures_graph(
+        market=FuturesMarketContext(
             instrument_id="UR609",
-            trading_day="2026-05-12",
-            last_price=Decimal("1888"),
-            data_source="manual",
+            trading_day="2026-05-13",
+            last_price=Decimal("1909"),
+            profile=load_urea_profile(),
         ),
         account=FuturesAccountContext(
             equity=Decimal("100000"),
-            available=Decimal("100000"),
-            margin_used=Decimal("0"),
+            available=Decimal("90000"),
+            margin_used=Decimal("10000"),
         ),
-        fundamentals=UreaFundamentalSnapshot(),
+        deep_llm=FakeDailyLLM(),
+        quick_llm=FakeDailyLLM(),
     )
 
-    assert report.order_intent.action == FuturesAction.WAIT
-    assert report.order_intent.confidence <= 0.35
-    assert report.analysis_engine == "deterministic_rules"
-    assert report.llm_multi_agent_enabled is False
-    assert "数据质量" in report.markdown
-    assert "不下单" in report.markdown
-    assert "LLM 多 Agent: 未启用" in report.markdown
+    assert decision.analysis_engine == "llm_multi_agent"
+    assert decision.daily_plan.instrument_id == "UR609"
 
 
-def test_urea_daily_analysis_renders_futures_sections_with_richer_context():
-    report = build_urea_daily_analysis(
-        market=FuturesMarketSnapshot(
+def test_urea_intraday_graph_returns_structured_execution_decision() -> None:
+    decision = run_intraday_futures_graph(
+        market=FuturesMarketContext(
             instrument_id="UR609",
-            trading_day="2026-05-12",
-            last_price=Decimal("1888"),
-            previous_close=Decimal("1860"),
-            spot_price=Decimal("1900"),
-            basis=Decimal("12"),
-            data_source="manual+spot",
+            trading_day="2026-05-13",
+            last_price=Decimal("1909"),
+            profile=load_urea_profile(),
         ),
         account=FuturesAccountContext(
             equity=Decimal("100000"),
-            available=Decimal("88000"),
-            margin_used=Decimal("12000"),
-            long_qty=1,
-            short_qty=0,
+            available=Decimal("90000"),
+            margin_used=Decimal("10000"),
         ),
-        fundamentals=UreaFundamentalSnapshot(
-            industry_notes=["农业需求进入观察期", "现货升水显示基差支持"],
-            risk_notes=["程序化交易报备未完成，禁止自动下单"],
-        ),
+        trigger_reason="manual smoke",
+        quick_llm=FakeIntradayLLM(),
     )
 
-    assert report.instrument_id == "UR609"
-    assert "## 市场结构" in report.markdown
-    assert "## 多空论证" in report.markdown
-    assert "现货升水显示基差支持" in report.markdown
-    assert report.order_intent.instrument_id == "UR609"
+    assert decision.order_intent.action == FuturesAction.WAIT
+    assert decision.risk_review.approved_for_execution is False

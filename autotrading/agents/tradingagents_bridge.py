@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from autotrading.domain import Direction, IntentAction, OffsetFlag, OrderIntent, OrderType
-from tradingagents.futures_schemas import FuturesAction, FuturesOrderIntent
+from tradingagents.futures_schemas import FuturesAction, FuturesExecutionDecision, FuturesOrderIntent
 
 
 _ACTION_MAP: dict[FuturesAction, tuple[IntentAction, Direction, OffsetFlag]] = {
@@ -37,3 +37,11 @@ def convert_futures_intent(intent: FuturesOrderIntent, *, source: str) -> OrderI
         reason=intent.reason,
         source=source,
     )
+
+
+def convert_execution_decision(
+    decision: FuturesExecutionDecision,
+    *,
+    source: str,
+) -> OrderIntent:
+    return convert_futures_intent(decision.order_intent, source=source)
