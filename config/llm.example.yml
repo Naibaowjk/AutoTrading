@@ -1,0 +1,6 @@
+provider: google
+deep_model: gemini-2.5-pro
+quick_model: gemini-2.5-flash
+api_key_env: GOOGLE_API_KEY
+base_url: null
+reasoning_effort: high

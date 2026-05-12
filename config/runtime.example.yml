@@ -1,0 +1,7 @@
+timezone: Asia/Shanghai
+daily_research_time: "08:30"
+intraday_trigger_interval_seconds: 60
+web_host: "127.0.0.1"
+web_port: 8765
+log_dir: "logs"
+run_dir: "run/live"

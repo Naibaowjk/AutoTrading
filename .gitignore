@@ -14,7 +14,11 @@ htmlcov/
 api_key
 config/*.local.yml
 config/ctp.yml
+config/llm.yml
 config/risk.yml
+config/runtime.yml
+config/instruments/*.yml
+!config/instruments/*.example.yml
 
 .superpowers/
 data/

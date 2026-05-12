@@ -1,0 +1,7 @@
+profile: urea
+exchange_id: CZCE
+product_id: UR
+instrument_id: UR609
+contract_multiplier: 20
+price_tick: "1"
+enabled: true
