@@ -11,6 +11,7 @@ from typing import Any, Callable, Protocol
 from autotrading.config import CtpConfig
 from autotrading.domain import (
     AccountSnapshot,
+    MarketTickSnapshot,
     OrderIntent,
     OrderRecord,
     PositionSnapshot,
@@ -37,10 +38,26 @@ class CtpGatewayProtocol(Protocol):
     def query_positions(self) -> list[PositionSnapshot]: ...
 
 
+class CtpMarketGatewayProtocol(Protocol):
+    def connect(self) -> None: ...
+
+    def disconnect(self) -> None: ...
+
+    def subscribe_market_data(self, instrument_ids: list[str]) -> None: ...
+
+    def latest_tick(self, instrument_id: str) -> MarketTickSnapshot: ...
+
+
 class CtpBrokerAdapter:
-    def __init__(self, config: CtpConfig, gateway: CtpGatewayProtocol | None = None):
+    def __init__(
+        self,
+        config: CtpConfig,
+        gateway: CtpGatewayProtocol | None = None,
+        market_gateway: CtpMarketGatewayProtocol | None = None,
+    ):
         self.config = config
         self._gateway = gateway or OpenCtpTraderGateway(config)
+        self._market_gateway = market_gateway or OpenCtpMarketGateway(config)
 
     def connect(self) -> None:
         self._gateway.connect()
@@ -53,6 +70,12 @@ class CtpBrokerAdapter:
 
     def query_positions(self) -> list[PositionSnapshot]:
         return self._gateway.query_positions()
+
+    def subscribe_market_data(self, instrument_ids: list[str]) -> None:
+        self._market_gateway.subscribe_market_data(instrument_ids)
+
+    def latest_tick(self, instrument_id: str) -> MarketTickSnapshot:
+        return self._market_gateway.latest_tick(instrument_id)
 
     def query_orders(self) -> list[OrderRecord]:
         self._not_implemented("order query")
@@ -70,6 +93,92 @@ class CtpBrokerAdapter:
         raise NotImplementedError(
             f"CTP {operation} is not implemented yet; current adapter only supports account and position queries"
         )
+
+
+class OpenCtpMarketGateway:
+    def __init__(self, config: CtpConfig):
+        self.config = config
+        self._mdapi: Any | None = None
+        self._api: Any | None = None
+        self._spi: Any | None = None
+        self._front_connected = ThreadingEvent()
+        self._connected = False
+        self._latest_ticks: dict[str, MarketTickSnapshot] = {}
+
+    def connect(self) -> None:
+        if self._connected:
+            return
+        mdapi = _load_mdapi()
+        self._mdapi = mdapi
+        flow_dir = Path(self.config.flow_dir).expanduser() / "md"
+        flow_dir.mkdir(parents=True, exist_ok=True)
+        flow_path = str(flow_dir) + "/"
+
+        self._front_connected.clear()
+        self._api = mdapi.CThostFtdcMdApi.CreateFtdcMdApi(flow_path)
+        self._spi = _create_market_spi(mdapi, self)
+        self._api.RegisterSpi(self._spi)
+        self._api.RegisterFront(self.config.market_front)
+        self._api.Init()
+        if not self._front_connected.wait(timeout=self.config.query_timeout_seconds):
+            self.disconnect()
+            raise CtpGatewayTimeout(
+                f"CTP market front connection timed out after {self.config.query_timeout_seconds}s: {self.config.market_front}"
+            )
+        self._login()
+        self._connected = True
+
+    def disconnect(self) -> None:
+        api = self._api
+        self._api = None
+        self._connected = False
+        if api is not None:
+            api.Release()
+        self._spi = None
+
+    def subscribe_market_data(self, instrument_ids: list[str]) -> None:
+        if not self._connected:
+            self.connect()
+        api = self._require_api()
+        ret = api.SubscribeMarketData(instrument_ids, len(instrument_ids))
+        if ret != 0:
+            raise CtpGatewayError(f"CTP market data subscription rejected locally, ret={ret}")
+
+    def latest_tick(self, instrument_id: str) -> MarketTickSnapshot:
+        try:
+            return self._latest_ticks[instrument_id]
+        except KeyError as exc:
+            raise CtpGatewayError(f"No market tick cached for {instrument_id}") from exc
+
+    def _login(self) -> None:
+        mdapi = self._require_mdapi()
+        req = mdapi.CThostFtdcReqUserLoginField()
+        req.BrokerID = self.config.broker_id
+        req.UserID = self.config.investor_id
+        req.Password = self.config.password
+        ret = self._require_api().ReqUserLogin(req, 1)
+        if ret != 0:
+            raise CtpGatewayError(f"CTP market login request rejected locally, ret={ret}")
+
+    def _on_front_connected(self) -> None:
+        self._front_connected.set()
+
+    def _on_front_disconnected(self, reason: int) -> None:
+        self._connected = False
+
+    def _on_depth_market_data(self, data: Any) -> None:
+        tick = _map_market_tick(data)
+        self._latest_ticks[tick.instrument_id] = tick
+
+    def _require_mdapi(self) -> Any:
+        if self._mdapi is None:
+            raise CtpGatewayError("CTP mdapi is not loaded")
+        return self._mdapi
+
+    def _require_api(self) -> Any:
+        if self._api is None:
+            raise CtpGatewayError("CTP MdApi is not initialized")
+        return self._api
 
 
 @dataclass
@@ -340,6 +449,19 @@ def _map_ctp_account(raw: Any, *, mode: RuntimeMode) -> AccountSnapshot:
     )
 
 
+def _map_market_tick(raw: Any) -> MarketTickSnapshot:
+    return MarketTickSnapshot(
+        instrument_id=_text(getattr(raw, "InstrumentID", "")) or _text(getattr(raw, "reserve1", "")),
+        trading_day=_text(getattr(raw, "TradingDay", "")) or "unknown",
+        update_time=_text(getattr(raw, "UpdateTime", "")) or "unknown",
+        last_price=_decimal(getattr(raw, "LastPrice", 0)),
+        bid_price_1=_optional_positive_decimal(getattr(raw, "BidPrice1", None)),
+        ask_price_1=_optional_positive_decimal(getattr(raw, "AskPrice1", None)),
+        volume=_integer(getattr(raw, "Volume", 0)),
+        open_interest=_optional_positive_decimal(getattr(raw, "OpenInterest", None)),
+    )
+
+
 def _map_ctp_positions(rows: list[Any]) -> list[PositionSnapshot]:
     positions: dict[str, _PositionAccumulator] = {}
     for row in rows:
@@ -395,6 +517,13 @@ def _decimal(value: Any) -> Decimal:
     return Decimal(str(value))
 
 
+def _optional_positive_decimal(value: Any) -> Decimal | None:
+    decimal_value = _decimal(value)
+    if decimal_value <= 0:
+        return None
+    return decimal_value
+
+
 def _integer(value: Any) -> int:
     if value is None or value == "":
         return 0
@@ -435,6 +564,35 @@ def _load_tdapi() -> Any:
             "or install `pip install openctp-ctp==6.7.7.1` in the autotrading conda env."
         ) from exc
     return tdapi
+
+
+def _load_mdapi() -> Any:
+    try:
+        from openctp_ctp import mdapi
+    except ImportError as exc:
+        raise CtpGatewayError(
+            "openctp-ctp is not installed. Run `./scripts/bootstrap-conda.sh` "
+            "or install `pip install openctp-ctp==6.7.7.1` in the autotrading conda env."
+        ) from exc
+    return mdapi
+
+
+def _create_market_spi(mdapi: Any, gateway: OpenCtpMarketGateway) -> Any:
+    class MarketSpi(mdapi.CThostFtdcMdSpi):
+        def __init__(self) -> None:
+            super().__init__()
+
+        def OnFrontConnected(self) -> None:
+            gateway._on_front_connected()
+
+        def OnFrontDisconnected(self, nReason: int) -> None:
+            gateway._on_front_disconnected(nReason)
+
+        def OnRtnDepthMarketData(self, pDepthMarketData: Any) -> None:
+            if pDepthMarketData is not None:
+                gateway._on_depth_market_data(pDepthMarketData)
+
+    return MarketSpi()
 
 
 def _create_trader_spi(tdapi: Any, gateway: OpenCtpTraderGateway) -> Any:

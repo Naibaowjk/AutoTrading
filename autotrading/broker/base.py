@@ -2,7 +2,14 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from autotrading.domain import AccountSnapshot, OrderIntent, OrderRecord, PositionSnapshot, TradeRecord
+from autotrading.domain import (
+    AccountSnapshot,
+    MarketTickSnapshot,
+    OrderIntent,
+    OrderRecord,
+    PositionSnapshot,
+    TradeRecord,
+)
 
 
 class BrokerAdapter(Protocol):
@@ -17,6 +24,10 @@ class BrokerAdapter(Protocol):
     def query_orders(self) -> list[OrderRecord]: ...
 
     def query_trades(self) -> list[TradeRecord]: ...
+
+    def subscribe_market_data(self, instrument_ids: list[str]) -> None: ...
+
+    def latest_tick(self, instrument_id: str) -> MarketTickSnapshot: ...
 
     def submit_order(self, intent: OrderIntent) -> OrderRecord: ...
 
