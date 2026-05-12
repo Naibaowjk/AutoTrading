@@ -1,73 +1,89 @@
-# SimNow Futures Multi-Agent AutoTrading Design
+# SimNow 期货多 Agent 自动交易系统设计
 
-Date: 2026-05-13
+日期：2026-05-13
 
-## 1. Purpose
+## 1. 目标
 
-This spec replaces any "paper demo first" interpretation for the next delivery slice.
+这份设计文档明确下一阶段的真实目标，避免继续把项目理解成“先做一个 paper demo”。
 
-The next target is a serious end-to-end automated futures trading system that:
+下一阶段要完成的是一套严肃的自动化期货交易系统：
 
-- Uses **SimNow** as the first real CTP acceptance environment.
-- Uses **real LLM API calls** through the `TradingAgents` provider abstraction, not deterministic placeholders.
-- Preserves a **true multi-agent reasoning workflow**.
-- Completes a **closed trading loop** from signal trigger to SimNow order lifecycle.
-- Produces **daily logs, trading reports, and analysis reports** suitable for later broker-facing validation work.
+- 以 **SimNow** 作为首个真实 CTP 验收环境。
+- 运行时必须 **真实调用 LLM API**，不能伪造 Agent 输出，也不能再用固定规则冒充智能决策。
+- 保留真正的 **多 Agent 推理流程**。
+- 打通从信号触发到 SimNow 委托回报的 **完整自动交易闭环**。
+- 每日生成 **运行日志、交易报告、分析报告**，为后续向期货公司提交程序化交易材料提供依据。
 
-The first supported instrument is Zhengzhou Commodity Exchange urea futures, but the architecture must become a reusable **domestic futures multi-agent decision framework**, not a urea-only branch.
+第一个落地品种是郑州商品交易所尿素期货，但整个架构必须建设成一个 **面向国内期货的通用多 Agent 决策框架**，不能做成只会处理尿素的特殊版本。
 
-## 2. Product Decision
+## 2. 总体方案
 
-We choose the layered approach:
+本项目采用“两层分工”的方案：
 
-1. `AutoTrading` owns runtime orchestration, CTP/SimNow integration, scheduling, state, risk, logging, reporting, and the local status web app.
-2. `TradingAgents` owns LLM-based multi-agent reasoning, futures-specific prompts, structured outputs, and daily/intraday decision graphs.
-3. `TradingAgents` never bypasses `AutoTrading` risk controls or submits broker orders directly.
+1. `AutoTrading` 负责运行时系统：
+   - SimNow / CTP 对接
+   - 调度
+   - 状态管理
+   - 风控
+   - 日志
+   - 报告
+   - 网页状态页
 
-This separation keeps:
+2. `TradingAgents` 负责 LLM 多 Agent 决策：
+   - 期货化的多 Agent 图
+   - 每日研究图
+   - 盘中事件触发图
+   - 结构化交易意图输出
 
-- Reasoning flexible.
-- Execution auditable.
-- Risk enforcement deterministic.
-- Future broker migration feasible.
+3. `TradingAgents` 不能直接下单：
+   - 它只能给出“建议做什么”
+   - 最终是否执行，必须由 `AutoTrading` 的硬风控和执行层决定
 
-## 3. First Acceptance Target
+这样分层的好处是：
 
-The first delivery is complete only when all of the following are true in **SimNow**:
+- 推理能力灵活扩展
+- 执行链路可审计
+- 风控约束不可被 LLM 绕过
+- 未来从 SimNow 迁移到真实国泰君安 CTP 时，不需要推翻主架构
 
-1. Configured credentials are loaded from files and environment variables.
-2. Trader and market data APIs connect successfully.
-3. Authentication, login, and settlement confirmation complete.
-4. Account funds and positions can be queried.
-5. Market data subscription works for the configured futures instrument.
-6. The scheduler or event engine triggers `TradingAgents`.
-7. `TradingAgents` performs real multi-agent LLM reasoning and emits validated structured decisions.
-8. `AutoTrading` risk checks approve or reject those decisions.
-9. Approved intents can submit and cancel SimNow orders.
-10. Order, trade, cancel, reject, disconnect, and reconnect events are recorded.
-11. Daily logs, trading reports, and analysis reports are generated.
-12. The local web status page opens successfully and exposes the expected runtime summary.
+## 3. 首版验收目标
 
-This is the technical basis for later reporting to the futures broker before any real GTJA CTP migration.
+首版只有在 **SimNow** 中满足下面条件，才算真正完成：
 
-## 4. LLM Integration Policy
+1. 通过配置文件和环境变量加载系统参数。
+2. TraderApi 和 MdApi 能成功建立连接。
+3. 能完成认证、登录、结算单确认。
+4. 能查询账户资金和持仓。
+5. 能订阅目标期货合约行情。
+6. 调度器或事件引擎能够触发 `TradingAgents`。
+7. `TradingAgents` 会进行真实的多 Agent + LLM 推理，并输出通过校验的结构化结果。
+8. `AutoTrading` 能对交易意图做硬风控判定。
+9. 通过风控的意图能真实发到 SimNow 执行下单或撤单。
+10. 订单、成交、撤单、拒单、断线、重连等事件都被记录。
+11. 每日生成完整日志、交易报告、分析报告。
+12. 本地网页状态页能够真实打开，并展示关键运行信息。
 
-### 4.1 Real Model Invocation
+这一步跑通后，才能作为后续向期货公司做程序化交易报备和申请真实 CTP 接口的技术基础。
 
-The system must not fabricate agent outputs.
+## 4. LLM 接入原则
 
-The runtime invokes models through the provider abstraction already present in the `TradingAgents` submodule:
+### 4.1 必须是真调用
 
-- Provider selected by config.
-- Models selected by config.
-- API keys read from environment variables.
-- Optional provider base URL remains configurable.
+系统绝不允许伪造 Agent 输出。
 
-The initial deployment path uses hosted APIs rather than local models because the current operating environment has limited local compute. Local model support may remain available through provider configuration where the existing submodule already supports it.
+运行时必须通过 `TradingAgents` 现有的 provider 抽象去调用真实模型：
 
-### 4.2 Required Config Surface
+- provider 从配置读取
+- 模型名从配置读取
+- API key 从环境变量读取
+- 可选 base URL 从配置读取
 
-LLM runtime config must cover at least:
+首版采用远程托管模型服务，而不是把本地模型作为硬依赖。原因是当前环境没有充足本地算力。  
+如果以后要切换千问、DeepSeek、本地 Ollama，只要 `TradingAgents` 的 provider 能力支持，就通过配置切换，不改主流程。
+
+### 4.2 配置要求
+
+LLM 配置至少要支持：
 
 ```yaml
 llm:
@@ -79,123 +95,124 @@ llm:
   reasoning_effort: high
 ```
 
-Exact defaults remain implementation choices, but the configuration surface must stay explicit and replaceable.
+最终默认值可以在实现阶段细化，但配置入口必须显式存在，并且支持替换。
 
-### 4.3 Auditing of Every Agent Run
+### 4.3 每次 Agent 调用都要可审计
 
-Every agent invocation records:
+每次模型调用都要记录：
 
-- Trigger source.
-- Graph type.
-- Provider and model names.
-- Prompt/version identifiers.
-- Input context digest.
-- Structured output validation status.
-- Final summarized result.
-- Errors, retries, or conservative fallbacks.
+- 是谁触发的
+- 调用的是每日图还是盘中图
+- provider 和模型名
+- prompt 版本
+- 输入上下文摘要
+- 结构化输出校验结果
+- 最终决策摘要
+- 如果失败，记录错误、重试、降级行为
 
-## 5. Runtime Architecture
+## 5. 运行时总架构
 
 ```text
-Scheduler + Event Trigger Engine
-  -> State Aggregator
-  -> TradingAgents Daily or Intraday Graph
-  -> Structured Decision
-  -> Risk Gateway
-  -> SimNow CTP Executor
-  -> Broker Callbacks
-  -> State Store + Event Journal + Logs + Reports + Web Status
+调度器 + 事件触发器
+  -> 状态聚合器
+  -> TradingAgents 每日图 / 盘中图
+  -> 结构化决策
+  -> 风控网关
+  -> SimNow CTP 执行器
+  -> 柜台回报
+  -> 状态存储 + 事件日志 + 运行日志 + 报告 + 网页状态页
 ```
 
-### 5.1 AutoTrading Responsibilities
+### 5.1 AutoTrading 的职责
 
-`AutoTrading` owns:
+`AutoTrading` 负责：
 
-- Config loading and environment bootstrapping.
-- SimNow TraderApi and MdApi lifecycle.
-- State synchronization for account, positions, orders, trades, and connection status.
-- Trading session awareness.
-- Daily scheduler.
-- Intraday trigger engine.
-- Hard risk gateway.
-- Order submission and cancellation orchestration.
-- Append-only event journal.
-- Log management.
-- Report generation.
-- Local web status page.
+- 配置加载和环境初始化
+- SimNow TraderApi 生命周期
+- SimNow MdApi 生命周期
+- 账户、持仓、委托、成交、连接状态同步
+- 交易时段识别
+- 日频调度器
+- 盘中事件触发器
+- 硬风控网关
+- 下单和撤单编排
+- 追加式事件日志
+- 日志管理
+- 报告生成
+- 本地网页状态页
 
-### 5.2 TradingAgents Responsibilities
+### 5.2 TradingAgents 的职责
 
-`TradingAgents` owns:
+`TradingAgents` 负责：
 
-- Futures-specific state schemas.
-- Futures-specific prompt packs.
-- Futures data tool contracts.
-- Daily research graph.
-- Intraday execution graph.
-- Multi-agent debate and synthesis.
-- Structured outputs for plans, order intents, risk review, and rule proposals.
+- 期货通用状态 schema
+- 期货专属 prompt 体系
+- 期货数据工具协议
+- 每日研究图
+- 盘中执行图
+- 多 Agent 辩论与汇总
+- 结构化结果输出
 
-It may recommend trades. It does not execute trades.
+它可以给出交易建议，但不能直接对接 broker 执行。
 
-## 6. Triggering Strategy
+## 6. 触发机制
 
-The selected triggering strategy is **hybrid**:
+选定方案是 **混合触发**：
 
-1. A **daily full research graph** provides the day's thesis and operating plan.
-2. A **minute-level event-driven execution graph** reacts to selected runtime conditions.
+1. **日频完整研究图**
+2. **分钟级事件触发执行图**
 
-### 6.1 Daily Graph
+### 6.1 每日研究图
 
-Runs once per trading day or on demand.
+每日开盘前，或人工触发时执行。
 
-Inputs include:
+输入包括：
 
-- Latest account snapshot.
-- Current positions.
-- Current instrument profile.
-- Prior report and memory summary.
-- Market summary.
-- Futures-specific industry, exchange, and macro context.
+- 最新账户快照
+- 当前持仓
+- 当前品种 profile
+- 历史报告和记忆摘要
+- 行情摘要
+- 品种相关产业、交易所、宏观信息
 
-Outputs include:
+输出包括：
 
 - `DailyPlan`
-- Key levels.
-- Invalidating conditions.
-- Risk emphasis.
-- Intraday trigger conditions.
-- Narrative sections for the daily analysis report.
+- 当日重点价位
+- 失效条件
+- 风险重点
+- 盘中关注的事件触发条件
+- 每日分析报告的主要内容
 
-### 6.2 Intraday Graph
+### 6.2 盘中执行图
 
-Runs only when triggered, to control cost and latency.
+只在重要事件触发时运行，避免每个 tick 都调用模型造成成本失控和决策噪声。
 
-Representative triggers:
+典型触发包括：
 
-- Price crossing a daily plan level.
-- Volatility regime change.
-- Unexpected order/trade/reject event.
-- Position or margin state change.
-- CTP disconnect/reconnect related trading-state transition.
-- Operator-defined timer checkpoint.
+- 价格触及 DailyPlan 的关键位
+- 波动状态明显切换
+- 委托、成交、拒单等订单事件
+- 持仓或保证金状态变化
+- CTP 断线/重连导致交易状态切换
+- 人工配置的定时检查点
 
-Outputs include:
+输出包括：
 
 - `OrderIntent`
 - `CancelDecision`
 - `WaitDecision`
 - `EmergencyActionRecommendation`
 
-If agent output is invalid, conflicted, or incomplete, the runtime defaults to `wait`.
+如果输出不合法、结论冲突无法消解，或上下文不完整，则运行时默认采用 `wait`。
 
-## 7. Futures Framework, Not Urea-Only Logic
+## 7. 目标是期货框架，不是尿素专用脚本
 
-The system must evolve `TradingAgents` into a **generic domestic futures decision framework**.
+必须把 `TradingAgents` 改造成一个 **国内期货多 Agent 决策框架**。
 
-### 7.1 Core Abstractions
+### 7.1 通用核心抽象
 
-Create a reusable futures layer with:
+至少要形成这些通用对象：
 
 - `FuturesInstrument`
 - `ContractMetadata`
@@ -209,58 +226,66 @@ Create a reusable futures layer with:
 - `RiskReview`
 - `RuleChangeProposal`
 
-### 7.2 Extension Model
+### 7.2 扩展层级
 
-Use three levels:
+设计分三层：
 
 1. **Futures Core**
-   - Trading mechanics common to domestic futures.
+   - 国内期货共用的交易机制和通用状态
+
 2. **Commodity Profile**
-   - Shared data and concepts for a commodity category where helpful.
+   - 某一类商品共通的分析维度
+
 3. **Instrument Profile**
-   - Instrument-specific configuration and prompt enrichment.
+   - 具体品种配置
 
-Urea becomes the first `Instrument Profile`, not a special one-off architecture.
+尿素只是第一个 `Instrument Profile`，不是系统架构的特殊分支。
 
-### 7.3 Urea as First Profile
+### 7.3 尿素首个 profile
 
-The urea profile initially defines:
+尿素 profile 初期负责定义：
 
-- Exchange and product identifiers.
-- Contract rules and risk annotations.
-- Relevant industry inputs.
-- Domain-specific prompt additions.
-- Futures-market interpretation cues for the agents.
+- 交易所和品种标识
+- 合约规则和风险注释
+- 产业链相关输入
+- prompt 补充信息
+- 针对尿素市场的理解重点
 
-Additional instruments should later reuse the same graph machinery through new profile files and configs.
+将来新增别的品种时，应主要通过：
 
-## 8. Multi-Agent Design
+- 新增 profile
+- 新增数据源配置
+- 新增 prompt enrichment
 
-### 8.1 Daily Research Graph Agents
+来实现，而不是重写整个多 Agent 图。
 
-Recommended roles:
+## 8. 多 Agent 设计
 
-- Market Structure Analyst
-- Fundamental / Industry Analyst
-- Macro & Policy Analyst
-- Bull Researcher
-- Bear Researcher
-- Research Manager
-- Risk Debate Agents
-- Portfolio Manager
+### 8.1 每日研究图 Agent
 
-### 8.2 Intraday Execution Graph Agents
+建议角色：
 
-Recommended roles:
+- 市场结构分析师
+- 基本面 / 产业分析师
+- 宏观与政策分析师
+- 多头研究员
+- 空头研究员
+- 研究经理
+- 风险辩论 Agent
+- 投资组合经理
 
-- Execution Analyst
+### 8.2 盘中执行图 Agent
+
+建议角色：
+
+- 执行分析师
 - Trader Agent
-- Risk Reviewer
-- Portfolio/Final Decision Integrator
+- 风险审查 Agent
+- 最终决策整合 Agent
 
-### 8.3 Structured Outputs
+### 8.3 结构化输出
 
-Replace prose-only stock-style decisions with typed futures outputs:
+不再接受只给“看多”“看空”的散文式输出，而是生成明确 schema：
 
 - `DailyPlan`
 - `TriggerCondition`
@@ -269,7 +294,7 @@ Replace prose-only stock-style decisions with typed futures outputs:
 - `RiskReview`
 - `RuleChangeProposal`
 
-Supported intent families:
+支持的意图类型至少包括：
 
 - `open_long`
 - `open_short`
@@ -281,106 +306,105 @@ Supported intent families:
 - `wait`
 - `emergency_stop_recommendation`
 
-## 9. SimNow / CTP Acceptance Coverage
+## 9. SimNow / CTP 验收范围
 
-The SimNow implementation must be explicitly aligned with the broker validation document already provided in `ctp-access/`.
+SimNow 对接必须明确对齐 `ctp-access/` 中已有的期货公司测试文档要求。
 
-### 9.1 Connectivity
+### 9.1 连接能力
 
-Required:
+必须具备：
 
-- Config-driven TraderApi and MdApi startup.
-- Authentication and login.
-- Settlement confirmation.
-- Connection status visibility.
-- Disconnect and reconnect transitions.
+- 通过配置启动 TraderApi 和 MdApi
+- 完成认证和登录
+- 完成结算确认
+- 连接状态可视化
+- 断线与重连状态可追踪
 
-### 9.2 Query Operations
+### 9.2 查询能力
 
-Required:
+必须具备：
 
-- Account funds query.
-- Position query.
-- Orders query where available.
-- Trades query where available.
+- 查询资金账户
+- 查询持仓
+- 查询委托
+- 查询成交
 
-### 9.3 Trading Operations
+### 9.3 交易能力
 
-Required:
+必须具备：
 
-- Open long.
-- Open short.
-- Close long.
-- Close short.
-- Cancel order.
+- 开多
+- 开空
+- 平多
+- 平空
+- 撤单
 
-### 9.4 Callback/Event Handling
+### 9.4 回报与事件处理
 
-Required event support:
+至少支持：
 
-- Order accepted.
-- Order rejected.
-- Trade fill.
-- Partial fill.
-- Full fill.
-- Cancel accepted.
-- Cancel rejected.
-- Connection lost.
-- Reconnected.
+- 委托已受理
+- 委托被拒绝
+- 部分成交
+- 全部成交
+- 撤单已受理
+- 撤单被拒绝
+- 连接中断
+- 重新连接成功
 
-### 9.5 Risk and Validation Coverage
+### 9.5 风控与校验
 
-Required runtime checks:
+运行时必须完成：
 
-- Valid contract check.
-- Tick-size-compliant pricing.
-- Maximum order quantity.
-- Daily limits.
-- Order-frequency limits.
-- Trading session validation.
-- Kill switch enforcement.
+- 合法合约检查
+- 价格是否符合最小变动价位
+- 单笔最大手数检查
+- 当日限制检查
+- 下单频率检查
+- 交易时段检查
+- kill switch 检查
 
-Required error archiving:
+柜台返回错误必须归档：
 
-- Insufficient funds.
-- Insufficient position.
-- Market/session state disallows trade.
-- Broker/CTP error codes.
+- 资金不足
+- 持仓不足
+- 当前市场状态不允许交易
+- 其他 CTP 错误码
 
-### 9.6 Monitoring Counters
+### 9.6 监控计数器
 
-Track at least:
+至少跟踪：
 
-- Total orders.
-- Total cancels.
-- Combined order + cancel count.
-- Threshold hits and alerts.
+- 总下单次数
+- 总撤单次数
+- 下单 + 撤单组合计数
+- 阈值命中和告警
 
-## 10. Risk Gateway
+## 10. 风控网关
 
-`RiskGateway` is mandatory and deterministic.
+`RiskGateway` 是强制存在的确定性组件。
 
-It is the only route from agent intent to broker execution.
+所有 Agent 输出想要进入执行层，必须经过它。
 
-Hard checks include:
+硬检查包括：
 
-- Trading environment state.
-- Explicit mode permission.
-- Instrument whitelist.
-- Contract validity.
-- Direction and open/close permission.
-- Order size.
-- Daily loss limit.
-- Margin usage limit.
-- Order count and cancel count.
-- Session state.
-- Kill switch state.
+- 当前环境是否允许交易
+- 运行模式是否已放行
+- 品种白名单
+- 合约合法性
+- 方向和开平是否允许
+- 手数限制
+- 单日最大亏损
+- 保证金占用限制
+- 下单次数与撤单次数限制
+- 当前是否在合法交易时段
+- kill switch 是否启用
 
-LLM agents may recommend risk changes, but hard live risk constraints do not self-activate without human approval.
+Agent 可以提出调整建议，但任何硬风控阈值都不能被 Agent 自动改动并立即生效，必须留给人工确认。
 
-## 11. Configuration Model
+## 11. 配置体系
 
-Recommended files:
+建议拆分为：
 
 - `config/runtime.yml`
 - `config/ctp.simnow.yml`
@@ -388,180 +412,189 @@ Recommended files:
 - `config/risk.yml`
 - `config/instruments/urea.yml`
 
-Sensitive values must be referenced from environment variables where appropriate.
+敏感信息通过环境变量引用，不直接写死在仓库文件中。
 
-## 12. Logs and Reports
+## 12. 日志与报告
 
-### 12.1 Logs
+### 12.1 日志
 
-Generate daily:
+每日生成：
 
-- System log.
-- CTP log.
-- Agent log.
-- Risk log.
-- Error log.
-- Append-only event journal.
+- 系统日志
+- CTP 日志
+- Agent 日志
+- 风控日志
+- 错误日志
+- 追加式事件日志
 
-### 12.2 Daily Analysis Report
+### 12.2 每日分析报告
 
-Includes:
+内容包括：
 
-- Instrument and contract context.
-- Agent viewpoints.
-- Debate summary.
-- Research manager synthesis.
-- Daily plan.
-- Key levels.
-- Trigger conditions.
-- Next-session focus.
+- 品种与合约背景
+- 各 Agent 观点
+- 多空辩论摘要
+- 研究经理结论
+- DailyPlan
+- 关键价位
+- 触发条件
+- 下一交易时段重点
 
-### 12.3 Daily Trading Report
+### 12.3 每日交易报告
 
-Includes:
+内容包括：
 
-- Runtime state.
-- Agent run counts.
-- Orders and cancels.
-- Trades.
-- Rejects.
-- Risk refusals.
-- Position and fund changes.
-- Incident summary.
-- Suggested rule changes.
+- 系统运行情况
+- Agent 触发次数
+- 下单与撤单统计
+- 成交记录
+- 拒单记录
+- 风控拒绝记录
+- 持仓变化
+- 资金变化
+- 异常事件摘要
+- 规则优化建议
 
-## 13. Local Web Status Page
+## 13. 本地网页状态页
 
-The local web app must:
+网页端必须：
 
-- Actually start.
-- Expose a reachable URL.
-- Survive port conflict by choosing an alternative port if needed.
-- Provide a health endpoint or equivalent validation path.
+- 真实启动
+- 输出可访问 URL
+- 遇到端口占用时能切换端口
+- 提供健康检查能力
 
-It should display:
+页面至少展示：
 
-- Environment: SimNow.
-- TraderApi/MdApi connection state.
-- Account summary.
-- Position summary.
-- Latest daily plan.
-- Latest intraday decision.
-- Recent orders, trades, cancels, rejects.
-- Risk state and counters.
-- Latest reports and logs.
+- 当前环境：SimNow
+- TraderApi / MdApi 连接状态
+- 账户摘要
+- 持仓摘要
+- 最新 DailyPlan
+- 最新盘中决策
+- 最近订单、成交、撤单、拒单
+- 当前风控状态与计数器
+- 最新报告和日志入口
 
-The implementation verification step must include opening the page successfully.
+实现验证阶段必须真的访问首页，确认网页可以打开。
 
-## 14. Failure Handling
+## 14. 失败处理
 
-### 14.1 LLM Failures
+### 14.1 LLM 失败
 
-If the LLM:
+如果出现：
 
-- Times out.
-- Returns invalid structured output.
-- Returns contradictory unresolved instructions.
+- 超时
+- 结构化结果不合法
+- 多 Agent 结论冲突且无法收敛
 
-Then:
+则：
 
-- Record the incident.
-- Do not submit a new order.
-- Fall back to `wait`.
+- 记录异常
+- 不允许发新单
+- 回退为 `wait`
 
-### 14.2 CTP Failures
+### 14.2 CTP 失败
 
-If CTP:
+如果出现：
 
-- Disconnects.
-- Rejects an order.
-- Rejects a cancel.
-- Returns incomplete state.
+- 断线
+- 下单失败
+- 撤单失败
+- 状态不完整
 
-Then:
+则：
 
-- Record the broker event.
-- Pause unsafe actions as needed.
-- Surface state in logs, web UI, and reports.
+- 记录 broker 事件
+- 根据情况暂停不安全动作
+- 在日志、网页状态页、日报中体现
 
-### 14.3 Risk Failures
+### 14.3 风控失败
 
-If a risk rule is violated:
+如果命中风控：
 
-- Reject the intent.
-- Record the reason.
-- Include the rejection in the daily trading report.
+- 拒绝交易意图
+- 写明拒绝原因
+- 纳入每日交易报告
 
-## 15. Test Strategy
+## 15. 测试策略
 
-### 15.1 Unit Tests
+### 15.1 单元测试
 
-- Config loading.
-- Schema validation.
-- Risk rules.
-- Order lifecycle state handling.
-- Report generation.
+覆盖：
 
-### 15.2 Integration Tests
+- 配置解析
+- schema 校验
+- 风控规则
+- 订单生命周期状态流转
+- 报告生成
 
-- TradingAgents structured output to runtime intent intake.
-- Risk gate to execution adapter.
-- CTP callback normalization.
-- Report assembly from event journal.
+### 15.2 集成测试
 
-### 15.3 SimNow Verification Tests
+覆盖：
 
-- Login.
-- Settlement confirm.
-- Query account.
-- Query positions.
-- Subscribe market data.
-- Submit order.
-- Cancel order.
-- Receive order/trade callbacks.
-- Reconnect scenario where feasible.
+- `TradingAgents` 结构化输出接入运行时
+- 风控网关接执行器
+- CTP 回报标准化
+- 事件日志生成报告
 
-### 15.4 End-to-End Scenarios
+### 15.3 SimNow 联调验证
 
-- Daily graph -> trigger -> intraday graph -> risk approval -> SimNow order -> callback -> report.
-- LLM failure -> conservative hold behavior.
-- Risk rejection -> no broker order.
-- Broker rejection -> archived error and report inclusion.
+覆盖：
 
-## 16. Delivery Phases
+- 登录
+- 结算确认
+- 查询资金
+- 查询持仓
+- 行情订阅
+- 下单
+- 撤单
+- 订单与成交回报
+- 可行时验证断线重连
 
-### Phase 1: SimNow End-to-End Closed Loop
+### 15.4 端到端场景
 
-The currently prioritized implementation phase.
+覆盖：
 
-### Phase 2: Broker-Facing Validation Package
+- 每日图 -> 盘中触发 -> 风控放行 -> SimNow 下单 -> 回报 -> 报告
+- LLM 失败 -> 系统保守退化
+- 风控拒绝 -> 不触发 broker 下单
+- broker 拒单 -> 错误归档并出现在报告中
 
-Consolidate:
+## 16. 交付阶段
 
-- Logs.
-- Reports.
-- Screenshots or exported state evidence if needed.
-- Runtime instructions.
-- Validation traces aligned with the broker document.
+### Phase 1：SimNow 端到端闭环
 
-### Phase 3: GTJA Real CTP Migration
+这是当前最优先阶段。
 
-Only after SimNow validation and programmatic-trading reporting work are complete.
+### Phase 2：期货公司报备材料与稳定性强化
 
-## 17. Out of Scope for This Phase
+整理：
 
-- Direct real-money GTJA production trading.
-- Arbitrary multi-broker support beyond keeping broker boundaries clean.
-- Complex portfolio optimization across many simultaneous futures products.
-- Automatically activating hard risk-limit changes suggested by agents.
+- 日志
+- 报告
+- 关键运行证据
+- 操作说明
+- 对齐文档条目的验证记录
 
-## 18. Design Decisions Locked by User Approval
+### Phase 3：迁移到真实国泰君安 CTP
 
-Confirmed decisions:
+只有在 SimNow 验证和程序化交易报备准备完成后，才进入真实环境迁移。
 
-- Use layered architecture: `AutoTrading` runtime + `TradingAgents` reasoning engine.
-- Use SimNow as the first real acceptance environment.
-- Use real hosted LLM API calls in the running software.
-- Use hybrid triggering: daily full graph plus minute-level event-driven execution graph.
-- Build a reusable futures multi-agent framework, with urea as the first instrument profile.
-- Require complete logs, daily reports, and a reachable local web status page.
+## 17. 本阶段不做什么
+
+- 不直接连接真实资金账户自动交易
+- 不优先做多 broker 通用平台
+- 不先做复杂的多品种组合优化
+- 不允许 Agent 自动生效硬风控参数变更
+
+## 18. 已确认的设计决策
+
+你已经明确认可：
+
+- 采用 `AutoTrading` 运行时 + `TradingAgents` 决策引擎的分层架构
+- 首版使用 SimNow 做真实端到端验证
+- 运行中的软件必须真实调用 LLM API
+- 触发策略采用“日频完整图 + 分钟级事件驱动图”
+- 框架面向期货通用能力，尿素只是首个 profile
+- 必须有完整日志、每日报告和可正常打开的网页状态页
