@@ -64,6 +64,26 @@ class LlmConfig(BaseModel):
         return value
 
 
+class RuntimeConfig(BaseModel):
+    timezone: str = Field(default="Asia/Shanghai", min_length=1)
+    daily_research_time: str = Field(default="08:30", min_length=1)
+    intraday_trigger_interval_seconds: int = Field(default=60, ge=1)
+    web_host: str = Field(default="127.0.0.1", min_length=1)
+    web_port: int = Field(default=8765, ge=1, le=65535)
+    log_dir: str = Field(default="logs", min_length=1)
+    run_dir: str = Field(default="run/live", min_length=1)
+
+
+class InstrumentConfig(BaseModel):
+    profile: str = Field(min_length=1)
+    exchange_id: str = Field(min_length=1)
+    product_id: str = Field(min_length=1)
+    instrument_id: str = Field(min_length=1)
+    contract_multiplier: int = Field(gt=0)
+    price_tick: Decimal = Field(gt=Decimal("0"))
+    enabled: bool = True
+
+
 def load_ctp_config(path: str | Path) -> CtpConfig:
     return CtpConfig.model_validate(_read_yaml(path))
 
@@ -74,6 +94,14 @@ def load_risk_config(path: str | Path) -> RiskConfig:
 
 def load_llm_config(path: str | Path) -> LlmConfig:
     return LlmConfig.model_validate(_read_yaml(path))
+
+
+def load_runtime_config(path: str | Path) -> RuntimeConfig:
+    return RuntimeConfig.model_validate(_read_yaml(path))
+
+
+def load_instrument_config(path: str | Path) -> InstrumentConfig:
+    return InstrumentConfig.model_validate(_read_yaml(path))
 
 
 def _read_yaml(path: str | Path) -> dict[str, Any]:
