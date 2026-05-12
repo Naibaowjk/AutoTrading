@@ -10,13 +10,20 @@ from pydantic import BaseModel, Field
 
 class EventType(StrEnum):
     MARKET = "market"
+    MARKET_TICK = "market_tick"
     ACCOUNT = "account"
     POSITION = "position"
+    CTP_CONNECTED = "ctp_connected"
+    CTP_DISCONNECTED = "ctp_disconnected"
+    CTP_RECONNECTED = "ctp_reconnected"
     ORDER = "order"
+    ORDER_REJECTED = "order_rejected"
     TRADE = "trade"
+    CANCEL_REJECTED = "cancel_rejected"
     AGENT_DECISION = "agent_decision"
     RISK_APPROVED = "risk_approved"
     RISK_REJECTED = "risk_rejected"
+    RISK_COUNTER = "risk_counter"
     REPORT_WRITTEN = "report_written"
 
 

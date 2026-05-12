@@ -114,6 +114,17 @@ class PositionSnapshot(Model):
         return self.long_qty - self.short_qty
 
 
+class MarketTickSnapshot(Model):
+    instrument_id: str
+    trading_day: str
+    update_time: str
+    last_price: Decimal = Field(gt=Decimal("0"))
+    bid_price_1: Decimal | None = None
+    ask_price_1: Decimal | None = None
+    volume: int | None = None
+    open_interest: Decimal | None = None
+
+
 class OrderIntent(Model):
     intent_id: str = Field(default_factory=lambda: uuid4().hex)
     instrument_id: str
@@ -134,6 +145,10 @@ class OrderIntent(Model):
 class OrderRecord(Model):
     order_id: str
     intent_id: str
+    broker_order_ref: str | None = None
+    front_id: int | None = None
+    session_id: int | None = None
+    exchange_order_id: str | None = None
     instrument_id: str
     action: IntentAction
     direction: Direction
