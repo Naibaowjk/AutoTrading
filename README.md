@@ -65,6 +65,27 @@ cd /Users/wengjiakang/Documents/project/AutoTrading
 /opt/miniconda3/bin/conda env update -n autotrading -f environment.yml --prune
 ```
 
+## 本地配置与 LLM 凭据
+
+首版 LLM 配置示例默认使用 Google/Gemini provider。你可以把 key 放在仓库根目录的 `api_key` 文件中，也可以自己在 shell 里导出 `GOOGLE_API_KEY`。
+
+```bash
+printf '%s' '你的 Google/Gemini API Key' > api_key
+```
+
+`api_key` 已经被 `.gitignore` 忽略，不会进入 git。`./scripts/autotrading` 会在 `GOOGLE_API_KEY` 没有显式设置时，从本地 `api_key` 自动加载；如果你已经手动设置了 `GOOGLE_API_KEY`，脚本不会覆盖它。
+
+复制本地运行配置：
+
+```bash
+cp config/llm.example.yml config/llm.yml
+cp config/runtime.example.yml config/runtime.yml
+mkdir -p config/instruments
+cp config/instruments/urea.example.yml config/instruments/urea.yml
+```
+
+这些本地配置文件已经被 `.gitignore` 忽略。后续如果要切换 provider、模型或品种，优先改本地配置，不要把真实 key 写进源码或提交记录。
+
 ## 如何运行
 
 检查环境：
