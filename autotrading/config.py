@@ -20,7 +20,7 @@ class CtpConfig(BaseModel):
     auth_code: str = Field(min_length=1)
     market_front: str = Field(min_length=1)
     trade_front: str = Field(min_length=1)
-    product_info: str | None = None
+    product_info: str | None = Field(default=None, max_length=10)
     flow_dir: str = Field(default="data/ctp-flow", min_length=1)
     query_timeout_seconds: int = Field(default=20, ge=1)
     settlement_confirm: bool = True

@@ -169,9 +169,9 @@ investor_id: "你的 SimNow 投资者账号"
 password: "你的 SimNow 密码"
 app_id: "simnow_client_test"
 auth_code: "0000000000000000"
-market_front: "tcp://180.168.146.187:10211"
-trade_front: "tcp://180.168.146.187:10201"
-product_info: "autotrading"
+market_front: "tcp://182.254.243.31:30011"
+trade_front: "tcp://182.254.243.31:30001"
+product_info: "autotrade"
 flow_dir: "data/ctp-flow"
 query_timeout_seconds: 20
 settlement_confirm: true
@@ -181,12 +181,12 @@ SimNow 常见前置：
 
 ```text
 普通环境：
-  trade_front:  tcp://180.168.146.187:10201
-  market_front: tcp://180.168.146.187:10211
+  trade_front:  tcp://182.254.243.31:30001
+  market_front: tcp://182.254.243.31:30011
 
 7x24 环境：
-  trade_front:  tcp://180.168.146.187:10130
-  market_front: tcp://180.168.146.187:10131
+  trade_front:  tcp://182.254.243.31:40001
+  market_front: tcp://182.254.243.31:40011
 ```
 
 如果遇到 `CTP front disconnected before login, reason=4097`，说明 TCP 端口可能能连上，但 CTP 会话在登录前被前置断开。优先核对：

@@ -13,9 +13,9 @@ def make_ctp_config() -> CtpConfig:
         password="demo_password",
         app_id="simnow_client_test",
         auth_code="0000000000000000",
-        market_front="tcp://180.168.146.187:10211",
-        trade_front="tcp://180.168.146.187:10201",
-        product_info="autotrading",
+        market_front="tcp://182.254.243.31:30011",
+        trade_front="tcp://182.254.243.31:30001",
+        product_info="autotrade",
     )
 
 

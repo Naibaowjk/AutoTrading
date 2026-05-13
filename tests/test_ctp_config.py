@@ -17,9 +17,9 @@ investor_id: "demo_user"
 password: "demo_password"
 app_id: "simnow_client_test"
 auth_code: "0000000000000000"
-market_front: "tcp://180.168.146.187:10211"
-trade_front: "tcp://180.168.146.187:10201"
-product_info: "autotrading"
+market_front: "tcp://182.254.243.31:30011"
+trade_front: "tcp://182.254.243.31:30001"
+product_info: "autotrade"
 """.strip(),
         encoding="utf-8",
     )
@@ -47,7 +47,7 @@ app_id: "client_app"
 auth_code: "client_auth_code"
 market_front: "tcp://md"
 trade_front: "tcp://td"
-product_info: "autotrading"
+product_info: "autotrade"
 flow_dir: "run/ctp-flow"
 query_timeout_seconds: 12
 settlement_confirm: false
@@ -76,6 +76,27 @@ auth_code: "0000000000000000"
 market_front: "tcp://md"
 trade_front: "tcp://td"
 query_timeout_seconds: 0
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValidationError):
+        load_ctp_config(path)
+
+
+def test_ctp_config_rejects_product_info_longer_than_ctp_field(tmp_path):
+    path = tmp_path / "ctp.yml"
+    path.write_text(
+        """
+mode: ctp_sim
+broker_id: "9999"
+investor_id: "demo_user"
+password: "demo_password"
+app_id: "simnow_client_test"
+auth_code: "0000000000000000"
+market_front: "tcp://md"
+trade_front: "tcp://td"
+product_info: "autotrading"
 """.strip(),
         encoding="utf-8",
     )
