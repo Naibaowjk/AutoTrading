@@ -199,6 +199,54 @@ SimNow 常见前置：
 
 ## 运行 SimNow 自动交易闭环
 
+第一次接入 SimNow 时，不要直接跑完整闭环。推荐按下面顺序：
+
+```text
+ctp doctor
+  -> ctp snapshot
+  -> web-serve
+  -> run-simnow --once
+```
+
+### 第一步：检查配置格式
+
+```bash
+./scripts/autotrading ctp doctor --config config/ctp.yml
+```
+
+这个命令只检查 `config/ctp.yml` 能不能被正确读取，并且会脱敏打印配置。它不会登录，也不会下单。
+
+### 第二步：测试 SimNow 登录、资金、持仓
+
+```bash
+./scripts/autotrading ctp snapshot --config config/ctp.yml
+```
+
+这个命令会真实连接 SimNow CTP，然后查询：
+
+- 资金余额
+- 可用资金
+- 保证金占用
+- 当前持仓
+
+它只查询，不会下单。只有这一步成功后，再进入完整自动交易闭环。
+
+### 第三步：启动网页状态页
+
+另开一个终端运行：
+
+```bash
+./scripts/autotrading web-serve --host 127.0.0.1 --port 8765
+```
+
+浏览器打开：
+
+```text
+http://127.0.0.1:8765/
+```
+
+### 第四步：运行完整闭环
+
 单次运行：
 
 ```bash
