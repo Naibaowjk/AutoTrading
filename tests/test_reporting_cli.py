@@ -31,6 +31,29 @@ def test_write_daily_report_creates_markdown_and_json(tmp_path):
     assert "UR609" in outputs.markdown_path.read_text(encoding="utf-8")
 
 
+def test_trading_report_mentions_simnow_orders_and_agent_runs(tmp_path):
+    events = [
+        Event(type=EventType.AGENT_DECISION, payload={"action": "open_long", "quantity": 1}),
+        Event(type=EventType.RISK_REJECTED, payload={"approved": False, "reasons": ["price tick"]}),
+        Event(type=EventType.ORDER_REJECTED, payload={"reason": "exchange rejected"}),
+    ]
+
+    outputs = write_daily_report(
+        report_dir=tmp_path,
+        trading_day="2026-05-13",
+        instrument_id="UR609",
+        mode="ctp_sim",
+        events=events,
+        run_id="simnow-test",
+    )
+    text = outputs.markdown_path.read_text(encoding="utf-8")
+
+    assert "SimNow 自动交易日报" in text
+    assert "Agent 决策" in text
+    assert "订单与成交" in text
+    assert "拒单记录" in text
+
+
 def test_write_analysis_report_creates_markdown_and_json(tmp_path):
     daily_decision = FuturesDailyDecision(
         instrument_id="UR609",
@@ -73,7 +96,10 @@ def test_write_analysis_report_creates_markdown_and_json(tmp_path):
 
     assert outputs.markdown_path.exists()
     assert outputs.json_path.exists()
-    assert "尿素期货 LLM 多 Agent 分析报告" in outputs.markdown_path.read_text(encoding="utf-8")
+    markdown = outputs.markdown_path.read_text(encoding="utf-8")
+    assert "尿素期货 LLM 多 Agent 分析报告" in markdown
+    assert "DailyPlan" in markdown
+    assert "Agent notes" in markdown
     assert "UR609" in outputs.json_path.read_text(encoding="utf-8")
 
 
@@ -127,10 +153,10 @@ def test_paper_demo_cli_writes_isolated_run_report(tmp_path):
     report = run_dir / "reports" / "paper-UR609-paper.md"
     assert report.exists()
     text = report.read_text(encoding="utf-8")
-    assert "纸交易演示" in text
+    assert "自动交易日报" in text
     assert "open_short" in text
     assert "2 手" in text
-    assert "未连接 CTP" in text
+    assert "Agent 决策" in text
     assert (run_dir / "events.jsonl").exists()
 
 

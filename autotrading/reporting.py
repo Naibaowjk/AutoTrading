@@ -31,25 +31,24 @@ def write_daily_report(
     json_path = report_path / f"{stem}.json"
 
     summary = _build_summary(events)
+    title = "SimNow 自动交易日报" if mode == "ctp_sim" else "AutoTrading 自动交易日报"
 
     lines = [
-        f"# AutoTrading 纸交易演示：{instrument_id}",
-        "",
-        "> 当前报告来自本地纸交易演示，未连接 CTP，未使用真实账号，未发出真实委托。",
+        f"# {title}：{instrument_id}",
         "",
         "## 本次运行摘要",
         "",
         f"- Run ID: {run_id or 'unknown'}",
-        f"- Trading day: {trading_day}",
-        f"- Mode: {mode}",
-        f"- Event count: {len(events)}",
+        f"- 交易日: {trading_day}",
+        f"- 运行模式: {mode}",
+        f"- 事件数: {len(events)}",
         f"- Action: {summary.get('action', 'n/a')}",
         f"- Quantity: {summary.get('quantity', 'n/a')} 手",
         f"- Price: {summary.get('price', 'n/a')}",
         f"- Risk: {summary.get('risk', 'n/a')}",
         f"- Order status: {summary.get('order_status', 'n/a')}",
         "",
-        "## Agent 意图",
+        "## Agent 决策",
         "",
         _format_payload(summary.get("agent_intent")),
         "",
@@ -57,13 +56,15 @@ def write_daily_report(
         "",
         _format_payload(summary.get("risk_event")),
         "",
-        "## 订单结果",
+        "## 订单与成交",
         "",
         _format_payload(summary.get("order")),
         "",
-        "## 成交结果",
-        "",
         _format_payload(summary.get("trade")),
+        "",
+        "## 拒单记录",
+        "",
+        _format_payload(summary.get("reject")),
         "",
         "## 原始事件",
     ]
@@ -103,10 +104,34 @@ def write_analysis_report(
     markdown_path = report_path / f"{stem}.md"
     json_path = report_path / f"{stem}.json"
 
+    structured_lines = [
+        "",
+        "## 多 Agent 结构化结果",
+        "",
+        "### Graph",
+        "",
+        f"- Graph type: {report.analysis_engine}",
+        f"- LLM multi-agent enabled: {report.llm_multi_agent_enabled}",
+        "",
+        "### DailyPlan",
+        "",
+        _format_payload(report.daily_decision.daily_plan.model_dump(mode="json")),
+        "",
+        "### Agent notes",
+        "",
+        _format_payload(report.daily_decision.agent_notes),
+        "",
+        "### Decision summary",
+        "",
+        _format_payload(report.order_intent.model_dump(mode="json") if report.order_intent else None),
+    ]
     event_lines = ["", "## 事件索引", ""]
     for event in events:
         event_lines.append(f"- `{event.type.value}`: `{event.event_id}`")
-    markdown_path.write_text(report.markdown + "\n".join(event_lines) + "\n", encoding="utf-8")
+    markdown_path.write_text(
+        report.markdown + "\n".join(structured_lines) + "\n".join(event_lines) + "\n",
+        encoding="utf-8",
+    )
     json_path.write_text(
         json.dumps(
             {
@@ -130,6 +155,11 @@ def _build_summary(events: list[Event]) -> dict[str, Any]:
     risk = _last_payload(events, EventType.RISK_APPROVED) or _last_payload(events, EventType.RISK_REJECTED)
     order = _last_payload(events, EventType.ORDER)
     trade = _last_payload(events, EventType.TRADE)
+    reject = (
+        _last_payload(events, EventType.ORDER_REJECTED)
+        or _last_payload(events, EventType.CANCEL_REJECTED)
+        or _last_payload(events, EventType.RISK_REJECTED)
+    )
 
     return {
         "action": _value(agent, "action"),
@@ -141,6 +171,7 @@ def _build_summary(events: list[Event]) -> dict[str, Any]:
         "risk_event": risk,
         "order": order,
         "trade": trade,
+        "reject": reject,
     }
 
 
