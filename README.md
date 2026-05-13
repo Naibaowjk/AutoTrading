@@ -1,196 +1,280 @@
-# AutoTrading：尿素期货 Agent 自动交易系统
+# AutoTrading：期货 LLM 多 Agent 自动交易系统
 
-这是一个面向国内期货的自动交易项目，目标是交易郑州商品交易所尿素期货，并逐步接入国泰君安期货 CTP。系统的核心思路不是传统量化工具，而是用本地 `TradingAgents/` submodule 作为 Agent 决策框架，让 Agent 基于行情、账户、持仓、订单、风控状态和复盘记忆做交易决策。
+这是一个面向国内期货的自动交易项目。首个打通品种是郑州商品交易所尿素期货，首个真实联调环境是 SimNow，后续再迁移到国泰君安真实 CTP。
 
-当前阶段已经完成纸交易最小闭环，以及 CTP 登录后查询资金和持仓的第一条真实链路。`paper-demo` 不会连接真实 CTP；`ctp snapshot/account/positions` 会按你的本地配置连接 CTP，但只查询，不下单。
-
-## 当前能力
-
-Phase 1 已经跑通这条本地链路：
+系统定位不是传统固定规则量化工具，而是：
 
 ```text
-TradingAgents 期货意图
-  -> AutoTrading OrderIntent
-  -> 硬风控检查
-  -> 纸交易成交
-  -> JSONL 事件日志
-  -> Markdown/JSON 报告
+SimNow / CTP 行情、账户、持仓
+  -> TradingAgents 期货多 Agent 研究图
+  -> TradingAgents 盘中执行图
+  -> AutoTrading 硬风控
+  -> CTP 发单、撤单、订单/成交回报
+  -> JSONL 事件日志、Markdown/JSON 日报、网页状态页
 ```
 
-已经包含：
+Agent 可以生成交易意图，但不能绕过风控直接下单。
 
-- 父项目 Python 包 `autotrading`
-- Miniconda 环境定义 `environment.yml`
-- 运行脚本 `scripts/autotrading`
-- 期货领域模型：账户、持仓、订单意图、订单记录、成交记录
-- append-only JSONL 事件日志
-- 硬风控网关
-- 纸交易 broker adapter
-- `TradingAgents` 内的最小期货 schema
-- 父项目到 `TradingAgents` futures intent 的桥接层
-- `paper-demo` 命令和本地日报输出
-- OpenCTP 交易前置登录
-- CTP 资金账户查询
-- CTP 持仓查询
+## 当前状态
+
+已经完成的主链路：
+
+- `TradingAgents/` submodule 内已新增通用期货多 Agent 框架，尿素只是第一个 profile。
+- 每日图：真实调用 LLM，输出 `FuturesDailyPlan`、关键价位、触发条件。
+- 盘中图：真实调用 LLM，基于 tick 和触发条件输出 `FuturesExecutionDecision`。
+- CTP TraderApi：登录、查询资金、查询持仓、发单、撤单、订单回报、成交回报映射。
+- CTP MdApi：行情连接、订阅、最新 tick 缓存。
+- 风控：合约白名单、最大日亏、最大持仓、保证金、报单次数、撤单次数、单笔手数、价格 tick、开/平仓开关。
+- 本地网页：`web-serve` 提供状态页和 `/healthz`。
+- 运行产物：`logs/` 每日日志，`run/` 每次运行的事件、日报、分析报告。
+
+当前真实 SimNow 联调结果：
+
+- 本地代码链路、测试和网页都已跑通。
+- 当前 `config/ctp.yml` 连接 SimNow 时，CTP 在登录前断开：`reason=4097`。
+- 系统会把该错误写入日志和日报，不会静默失败。
 
 ## 目录结构
 
 ```text
-.
-├── autotrading/                  # 父项目运行时：风控、事件、纸交易、CLI、报告
-├── TradingAgents/                # submodule，Agent 决策框架
-├── docs/superpowers/specs/       # 设计文档
-├── docs/superpowers/plans/       # Phase 1 实施计划
-├── scripts/                      # 本地运行脚本
-├── tests/                        # 父项目测试
-├── environment.yml               # Miniconda 环境
-└── pyproject.toml                # 父项目 Python 包配置
+autotrading/                 # 父项目：CLI、CTP adapter、风控、运行时、报告、网页
+TradingAgents/               # submodule：LLM 多 Agent 决策框架
+config/*.example.yml         # 可提交的配置模板
+config/*.yml                 # 本地真实配置，已 gitignore
+docs/superpowers/specs/      # 中文设计文档
+docs/superpowers/plans/      # 分阶段实施计划
+logs/                        # 每日日志，已 gitignore
+run/                         # 每次运行产物，已 gitignore
+scripts/                     # 本地运行脚本
+tests/                       # 自动化测试
 ```
 
 ## 环境准备
 
-项目默认使用 Miniconda。脚本会优先使用 PATH 中的 `conda`，如果没有找到，会尝试 `/opt/miniconda3/bin/conda`。
-
-创建或更新环境：
+项目默认使用 Miniconda，环境名是 `autotrading`。
 
 ```bash
 cd /Users/wengjiakang/Documents/project/AutoTrading
-
 ./scripts/bootstrap-conda.sh
 ```
 
-如果你的 shell 没有自动加载 conda，也可以直接用绝对路径：
+如果 conda shell 没加载，也可以直接：
 
 ```bash
 /opt/miniconda3/bin/conda env update -n autotrading -f environment.yml --prune
 ```
 
-## 本地配置与 LLM 凭据
-
-首版 LLM 配置示例默认使用 Google/Gemini provider。你可以把 key 放在仓库根目录的 `api_key` 文件中，也可以自己在 shell 里导出 `GOOGLE_API_KEY`。
-
-```bash
-printf '%s' '你的 Google/Gemini API Key' > api_key
-```
-
-`api_key` 已经被 `.gitignore` 忽略，不会进入 git。`./scripts/autotrading` 会在 `GOOGLE_API_KEY` 没有显式设置时，从本地 `api_key` 自动加载；如果你已经手动设置了 `GOOGLE_API_KEY`，脚本不会覆盖它。
-
-复制本地运行配置：
-
-```bash
-cp config/llm.example.yml config/llm.yml
-cp config/runtime.example.yml config/runtime.yml
-mkdir -p config/instruments
-cp config/instruments/urea.example.yml config/instruments/urea.yml
-```
-
-这些本地配置文件已经被 `.gitignore` 忽略。后续如果要切换 provider、模型或品种，优先改本地配置，不要把真实 key 写进源码或提交记录。
-
-## 如何运行
-
-检查环境：
+脚本入口统一用：
 
 ```bash
 ./scripts/autotrading doctor
 ```
 
-预期输出：
+## 本地配置
 
-```text
-autotrading environment ok
-```
-
-运行纸交易 demo：
+复制配置模板：
 
 ```bash
-./scripts/autotrading paper-demo --output-dir run/paper-demo --instrument-id UR609 --price 1888
-```
-
-预期输出：
-
-```text
-paper demo complete: run/paper-demo/<run-id>
-```
-
-默认每次运行都会创建一个独立 run 目录，避免多次 demo 混在同一个 `events.jsonl` 里。生成文件：
-
-```text
-run/paper-demo/<run-id>/events.jsonl
-run/paper-demo/<run-id>/reports/paper-UR609-paper.md
-run/paper-demo/<run-id>/reports/paper-UR609-paper.json
-```
-
-指定固定 run id：
-
-```bash
-./scripts/autotrading paper-demo \
-  --output-dir run/paper-demo \
-  --run-id smoke \
-  --instrument-id UR609 \
-  --price 1888 \
-  --action open-long \
-  --quantity 1
-```
-
-可选动作：
-
-- `open-long`
-- `open-short`
-- `wait`
-
-如果想沿用旧行为，直接写入 `--output-dir` 而不是创建子目录，可以加 `--append`：
-
-```bash
-./scripts/autotrading paper-demo --output-dir run/paper-demo --append
-```
-
-这些运行产物在 `.gitignore` 中被忽略，不会提交到 git。
-
-## 生成每日尿素 Agent 分析报告
-
-旧版 `daily-analysis` 的固定规则分析已经移除。下一版会在 Phase 1D 接入真实 LLM 多 Agent runtime：读取 `config/llm.yml`、调用 `TradingAgents` 每日研究图、生成 Markdown/JSON 报告。当前如果直接运行旧命令，会明确报错，避免继续用 deterministic 规则冒充 Agent 决策。
-
-Phase 1D 完成后，这里会替换为新的 SimNow runtime 命令。旧命令保留在 CLI 中只是为了给出清晰错误，不再生成报告。
-
-## CTP 资金和持仓查询
-
-先复制一份本地配置：
-
-```bash
+cp config/llm.example.yml config/llm.yml
+cp config/runtime.example.yml config/runtime.yml
 cp config/ctp.example.yml config/ctp.yml
+mkdir -p config/instruments
+cp config/instruments/urea.example.yml config/instruments/urea.yml
 ```
 
-然后编辑 `config/ctp.yml`，填入你自己的国泰君安 CTP 参数：
+这些本地配置文件已被 `.gitignore` 忽略，不要提交真实账号、密码、AuthCode 或 API key。
+
+### LLM 配置
+
+`config/llm.yml` 示例：
 
 ```yaml
-mode: live                         # 仿真写 ctp_sim，真实账户写 live
-broker_id: "你的 BrokerID"
-investor_id: "你的资金账号/投资者代码"
-password: "你的交易密码"
-app_id: "你的 AppID"
-auth_code: "你的 AuthCode"
-market_front: "tcp://行情前置地址:端口"
-trade_front: "tcp://交易前置地址:端口"
+provider: google
+deep_model: gemini-2.5-pro
+quick_model: gemini-2.5-flash
+api_key_env: GOOGLE_API_KEY
+base_url: null
+reasoning_effort: high
+```
+
+API key 推荐放在仓库根目录的 `api_key` 文件，或自己导出环境变量：
+
+```bash
+printf '%s' '你的 Google/Gemini API Key' > api_key
+```
+
+`api_key` 已 gitignore。`./scripts/autotrading` 会在 `GOOGLE_API_KEY` 未设置时自动从 `api_key` 读取。
+
+### Runtime 配置
+
+`config/runtime.yml`：
+
+```yaml
+timezone: Asia/Shanghai
+daily_research_time: "08:30"
+intraday_trigger_interval_seconds: 60
+web_host: "127.0.0.1"
+web_port: 8765
+log_dir: "logs"
+run_dir: "run/live"
+```
+
+### 品种配置
+
+`config/instruments/urea.yml`：
+
+```yaml
+profile: urea
+exchange_id: CZCE
+product_id: UR
+instrument_id: UR609
+contract_multiplier: 20
+price_tick: "1"
+enabled: true
+```
+
+后续换品种时，新建一个 `config/instruments/<name>.yml`，再逐步在 `TradingAgents/tradingagents/futures/profiles.py` 增加对应 profile。
+
+### 风控配置
+
+`config/risk.yml`：
+
+```yaml
+allowed_instruments:
+  - UR609
+max_daily_loss: "500"
+max_long_qty: 1
+max_short_qty: 1
+max_margin_used: "10000"
+max_orders_per_day: 3
+max_cancels_per_day: 3
+max_order_quantity: 1
+allow_open_orders: true
+allow_close_orders: true
+instrument_price_ticks:
+  UR609: "1"
+live_unlocked: false
+```
+
+`live_unlocked: false` 时，真实 `live` 模式会被硬风控拒绝。SimNow 使用 `ctp_sim`。
+
+### CTP / SimNow 配置
+
+`config/ctp.yml`：
+
+```yaml
+mode: ctp_sim
+broker_id: "9999"
+investor_id: "你的 SimNow 投资者账号"
+password: "你的 SimNow 密码"
+app_id: "simnow_client_test"
+auth_code: "0000000000000000"
+market_front: "tcp://180.168.146.187:10211"
+trade_front: "tcp://180.168.146.187:10201"
 product_info: "autotrading"
 flow_dir: "data/ctp-flow"
 query_timeout_seconds: 20
 settlement_confirm: true
 ```
 
-`config/ctp.yml` 已经被 `.gitignore` 忽略，不会提交到 git。不要把真实密码、AuthCode、前置地址贴到聊天或提交记录里。
+SimNow 常见前置：
 
-先检查配置结构和脱敏输出：
+```text
+普通环境：
+  trade_front:  tcp://180.168.146.187:10201
+  market_front: tcp://180.168.146.187:10211
+
+7x24 环境：
+  trade_front:  tcp://180.168.146.187:10130
+  market_front: tcp://180.168.146.187:10131
+```
+
+如果遇到 `CTP front disconnected before login, reason=4097`，说明 TCP 端口可能能连上，但 CTP 会话在登录前被前置断开。优先核对：
+
+- SimNow 账号是否属于当前环境。
+- BrokerID 是否为 SimNow 的 `9999`。
+- 普通环境和 7x24 环境是否混用。
+- AppID/AuthCode 是否被当前 SimNow 环境接受。
+- 当前时间是否在该环境可登录窗口内。
+
+## 运行 SimNow 自动交易闭环
+
+单次运行：
+
+```bash
+./scripts/autotrading run-simnow --once \
+  --runtime-config config/runtime.yml \
+  --llm-config config/llm.yml \
+  --ctp-config config/ctp.yml \
+  --risk-config config/risk.yml \
+  --instrument-config config/instruments/urea.yml
+```
+
+连续轮询：
+
+```bash
+./scripts/autotrading run-simnow --loop
+```
+
+`run-simnow` 会执行：
+
+1. 读取本地配置和 LLM key。
+2. 创建真实 LLM client。
+3. 连接 CTP TraderApi。
+4. 查询账户和持仓。
+5. 连接 MdApi 并订阅合约行情。
+6. 调用 TradingAgents 每日图生成交易计划。
+7. 根据 tick 触发盘中图。
+8. 将盘中执行决策转成 `OrderIntent`。
+9. 执行硬风控。
+10. 风控通过后发到 CTP。
+11. 写入事件日志、分析报告、交易日报。
+
+运行产物示例：
+
+```text
+logs/2026-05-13.log
+run/live/<run-id>/events.jsonl
+run/live/<run-id>/reports/<trading-day>-UR609-ctp_sim.md
+run/live/<run-id>/reports/<trading-day>-UR609-ctp_sim.json
+run/live/<run-id>/reports/<trading-day>-UR609-analysis.md
+run/live/<run-id>/reports/<trading-day>-UR609-analysis.json
+```
+
+如果 CTP 登录失败，仍会生成日报，并在“系统/柜台错误”里记录错误。
+
+## 本地网页状态页
+
+启动：
+
+```bash
+./scripts/autotrading web-serve --host 127.0.0.1 --port 8765
+```
+
+打开：
+
+```text
+http://127.0.0.1:8765/
+```
+
+健康检查：
+
+```bash
+curl http://127.0.0.1:8765/healthz
+```
+
+预期：
+
+```json
+{"status":"ok"}
+```
+
+## CTP 查询工具
+
+检查配置并脱敏输出：
 
 ```bash
 ./scripts/autotrading ctp doctor --config config/ctp.yml
-```
-
-预期输出会包含：
-
-```text
-ctp config ok
-password: ***
-auth_code: ***
 ```
 
 查询资金和持仓：
@@ -199,102 +283,97 @@ auth_code: ***
 ./scripts/autotrading ctp snapshot --config config/ctp.yml
 ```
 
-只查询资金：
+只查资金：
 
 ```bash
 ./scripts/autotrading ctp account --config config/ctp.yml
 ```
 
-只查询持仓：
+只查持仓：
 
 ```bash
 ./scripts/autotrading ctp positions --config config/ctp.yml
 ```
 
-这些命令会真实连接 `trade_front` 并登录 CTP，会按配置执行结算单确认，然后调用 CTP 的资金和持仓查询接口。当前不会发出任何报单、撤单或改单请求。
+这些命令只查询，不发单。
 
-## 如何测试
+## 本地纸交易 Demo
+
+`paper-demo` 仍保留，用于本地 smoke，不代表真实交易。
+
+```bash
+./scripts/autotrading paper-demo \
+  --output-dir run/paper-demo \
+  --instrument-id UR609 \
+  --price 1888 \
+  --action open-long \
+  --quantity 1
+```
+
+输出：
+
+```text
+run/paper-demo/<run-id>/events.jsonl
+run/paper-demo/<run-id>/reports/paper-UR609-paper.md
+run/paper-demo/<run-id>/reports/paper-UR609-paper.json
+```
+
+## 旧 daily-analysis 命令
+
+旧版 `daily-analysis` 的固定规则分析已经移除。现在不再允许用 deterministic 规则冒充 LLM 多 Agent。
+
+真实分析入口是：
+
+```bash
+./scripts/autotrading run-simnow --once
+```
+
+## 测试
+
+运行完整测试：
 
 ```bash
 /opt/miniconda3/bin/conda run -n autotrading python -m pytest -q
 ```
 
-当前期望结果：
+当前期望：
 
 ```text
-all tests passed
+72 passed
 ```
-
-## 关于真实账号和 CTP
-
-运行纸交易 demo 仍然不需要：
-
-- BrokerID
-- 行情前置地址
-- 交易前置地址
-- InvestorID
-- 密码
-- AppID
-- AuthCode
-- 资金账号
-
-`paper-demo` 使用的是代码里的本地模拟值：
-
-- 模拟账户权益：`100000`
-- 模拟可用资金：`100000`
-- 模拟价格：命令行 `--price`
-- 模拟标的：命令行 `--instrument-id`
-- 模拟风险限制：最多 1 手、多空限额和日亏损阈值都在本地代码里写死用于 demo
-
-`ctp snapshot/account/positions` 会使用 `config/ctp.yml` 里的真实信息连接 CTP。因为仓库和聊天里没有你的账号参数，我只能验证代码路径、依赖、字段映射和 CLI dry-run；真实登录结果需要你在自己的电脑上用本地配置执行命令确认。
-
-如果在非交易时段、前置地址错误、AppID/AuthCode 不匹配、柜台要求额外终端认证，CTP 可能会返回登录失败或超时。此时命令会直接报出 CTP 的 ErrorID/ErrorMsg，密码和 AuthCode 不会打印。
 
 ## 安全边界
 
-这个项目会始终保留一条硬边界：
+必须始终满足：
 
 ```text
-Agent 只能生成订单意图，不能直接下单。
-所有订单意图必须先经过 AutoTrading 的确定性硬风控网关。
+LLM / Agent 只能生成交易意图。
+所有交易意图必须先经过 AutoTrading 硬风控。
+只有风控通过，broker adapter 才能发 CTP 委托。
 ```
 
-硬风控包括：
+不要提交：
 
-- 实盘显式解锁
-- 合约白名单
-- 最大持仓手数
-- 最大保证金占用
-- 每日最大亏损
-- 最大下单次数和频率
-- kill switch
+- `api_key`
+- `config/llm.yml`
+- `config/ctp.yml`
+- `config/runtime.yml`
+- `config/instruments/*.yml`
+- `logs/`
+- `run/`
 
-策略参数、提示词、指标权重可以让 Agent 自动提出或更新；硬风控参数只能建议修改，必须人工确认后生效。
+## 报备测试对应关系
 
-## 文档
-
-设计文档：
+国泰君安程序化交易报备文档里的测试项，目前对应到系统能力如下：
 
 ```text
-docs/superpowers/specs/2026-05-11-auto-trading-urea-futures-design.md
+连通性                 -> ctp doctor / ctp snapshot / run-simnow
+基础交易功能             -> CTP 发单、撤单、订单/成交回报
+连接异常监测             -> ctp_connected / ctp_disconnected / ctp_reconnected 事件
+报撤单笔数监测           -> orders_today / cancels_today 风控计数
+阈值设置及预警           -> config/risk.yml
+交易指令检查             -> 合约白名单、price_tick、max_order_quantity
+错误提示功能             -> 日报“系统/柜台错误”和事件日志
+暂停交易功能             -> allow_open_orders / allow_close_orders / live_unlocked
+日志记录                 -> logs/<trading-day>.log + run/<run-id>/events.jsonl
 ```
-
-Phase 1 实施计划：
-
-```text
-docs/superpowers/plans/2026-05-11-phase-1-urea-agent-vertical-slice.md
-```
-
-## 后续阶段
-
-当前 Phase 2 已经完成 OpenCTP 依赖、配置校验、交易前置登录、结算确认、资金查询、持仓查询。下一阶段建议做 Phase 2.2：CTP 行情和交易事件归一化。
-
-Phase 2.2 目标：
-
-- 行情前置登录和尿素合约行情订阅
-- 订单查询、成交查询和回报归一化
-- 报单、撤单的硬风控前置校验
-- 交易日志和日报接入真实资金/持仓快照
-- TradingAgents 决策输入接入真实账户、持仓、行情和复盘记忆
-
-实盘不会默认开启。没有完整 CTP 配置、完整硬风控配置和显式实盘解锁时，系统应拒绝进入 live 模式。
