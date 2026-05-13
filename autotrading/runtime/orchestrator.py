@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel
+
+from autotrading.agents.tradingagents_bridge import convert_execution_decision
+from autotrading.domain import (
+    AccountSnapshot,
+    IntentAction,
+    MarketTickSnapshot,
+    OrderRecord,
+    PositionSnapshot,
+)
+from autotrading.events import Event, EventType
+from autotrading.journal import JsonlEventJournal
+from autotrading.runtime.state import RuntimeState
+from autotrading.runtime.triggers import evaluate_trigger_expression
+
+
+class RuntimeOrchestrator:
+    def __init__(
+        self,
+        *,
+        broker: Any,
+        daily_runner: Callable[..., Any],
+        intraday_runner: Callable[..., Any],
+        risk_gateway: Any,
+        event_journal_path: str | Path,
+    ):
+        self.broker = broker
+        self.daily_runner = daily_runner
+        self.intraday_runner = intraday_runner
+        self.risk_gateway = risk_gateway
+        self.state = RuntimeState(environment="simnow")
+        self.journal = JsonlEventJournal(event_journal_path)
+        self.orders_today = 0
+        self.cancels_today = 0
+
+    def bootstrap(
+        self,
+        *,
+        account: AccountSnapshot,
+        positions: list[PositionSnapshot] | None = None,
+    ) -> None:
+        self.state.set_account(account)
+        self.state.set_positions(positions or [])
+
+    def run_daily_plan(self) -> Any:
+        decision = self.daily_runner(
+            account=self.state.account,
+            positions=list(self.state.positions.values()),
+        )
+        self.state.latest_daily_plan = decision.daily_plan
+        self.journal.append(Event(type=EventType.AGENT_DECISION, payload=_payload(decision)))
+        return decision
+
+    def handle_tick(self, tick: MarketTickSnapshot) -> OrderRecord | None:
+        self.state.set_tick(tick)
+        self.journal.append(Event(type=EventType.MARKET_TICK, payload=tick.model_dump(mode="json")))
+
+        if self.state.latest_daily_plan is None:
+            return None
+
+        trigger = first_matching_trigger(self.state.latest_daily_plan, tick)
+        if trigger is None:
+            return None
+
+        account = self._require_account()
+        decision = self.intraday_runner(
+            tick=tick,
+            trigger=trigger,
+            account=account,
+            positions=list(self.state.positions.values()),
+            daily_plan=self.state.latest_daily_plan,
+        )
+        self.state.latest_decision = decision
+        self.journal.append(Event(type=EventType.AGENT_DECISION, payload=_payload(decision)))
+
+        if not decision.risk_review.approved_for_execution:
+            self.journal.append(
+                Event(
+                    type=EventType.RISK_REJECTED,
+                    payload={"reasons": decision.risk_review.concerns},
+                )
+            )
+            return None
+
+        runtime_intent = convert_execution_decision(decision, source="intraday_graph")
+        risk = self.risk_gateway.evaluate(
+            runtime_intent,
+            account=account,
+            current_long_qty=self._position_for(tick.instrument_id).long_qty,
+            current_short_qty=self._position_for(tick.instrument_id).short_qty,
+            orders_today=self.orders_today,
+            cancels_today=self.cancels_today,
+            mode=account.mode.value,
+            session_is_open=True,
+        )
+        self.journal.append(
+            Event(
+                type=EventType.RISK_APPROVED if risk.approved else EventType.RISK_REJECTED,
+                payload=risk.model_dump(mode="json"),
+            )
+        )
+        if not risk.approved or runtime_intent.action == IntentAction.WAIT:
+            return None
+
+        record = self.broker.submit_order(runtime_intent)
+        self.orders_today += 1
+        self.journal.append(Event(type=EventType.ORDER, payload=record.model_dump(mode="json")))
+        return record
+
+    def _require_account(self) -> AccountSnapshot:
+        if self.state.account is None:
+            raise RuntimeError("Runtime account snapshot is not initialized")
+        return self.state.account
+
+    def _position_for(self, instrument_id: str) -> PositionSnapshot:
+        return self.state.positions.get(instrument_id, PositionSnapshot(instrument_id=instrument_id))
+
+
+def first_matching_trigger(daily_plan: Any, tick: MarketTickSnapshot) -> Any | None:
+    for trigger in getattr(daily_plan, "triggers", []):
+        if evaluate_trigger_expression(trigger.expression, tick=tick):
+            return trigger
+    return None
+
+
+def _payload(value: Any) -> dict[str, Any]:
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    if isinstance(value, dict):
+        return value
+    return {"value": repr(value)}
