@@ -242,6 +242,86 @@ def test_trader_gateway_builds_ctp_cancel_request_from_stored_order() -> None:
     assert req.ActionFlag == "0"
 
 
+def test_trader_gateway_emits_order_and_trade_runtime_events() -> None:
+    api = FakeTraderApi()
+    gateway = OpenCtpTraderGateway(make_ctp_config())
+    gateway._tdapi = make_fake_tdapi()
+    gateway._api = api
+    gateway._connected = True
+    intent = OrderIntent(
+        instrument_id="UR609",
+        action=IntentAction.OPEN_LONG,
+        direction=Direction.LONG,
+        offset=OffsetFlag.OPEN,
+        quantity=1,
+        order_type=OrderType.LIMIT,
+        limit_price=Decimal("1909"),
+        reason="graph approved",
+    )
+    order = gateway.submit_order(intent)
+
+    gateway._on_order(
+        SimpleNamespace(
+            OrderRef=order.broker_order_ref,
+            InstrumentID="UR609",
+            Direction="0",
+            CombOffsetFlag="0",
+            VolumeTotalOriginal=1,
+            VolumeTraded=0,
+            OrderPriceType="2",
+            LimitPrice=1909,
+            OrderStatus="3",
+            StatusMsg="accepted",
+        )
+    )
+    gateway._on_trade(
+        SimpleNamespace(
+            TradeID="trade-1",
+            OrderRef=order.broker_order_ref,
+            InstrumentID="UR609",
+            Direction="0",
+            OffsetFlag="0",
+            Volume=1,
+            Price=1909,
+        )
+    )
+
+    events = gateway.drain_runtime_events()
+
+    assert [event.type for event in events] == [EventType.ORDER, EventType.TRADE]
+    assert events[0].payload["status"] == "accepted"
+    assert events[1].payload["trade_id"] == "trade-1"
+
+
+def test_trader_gateway_emits_order_and_cancel_rejection_events() -> None:
+    api = FakeTraderApi()
+    gateway = OpenCtpTraderGateway(make_ctp_config())
+    gateway._tdapi = make_fake_tdapi()
+    gateway._api = api
+    gateway._connected = True
+    intent = OrderIntent(
+        instrument_id="UR609",
+        action=IntentAction.OPEN_LONG,
+        direction=Direction.LONG,
+        offset=OffsetFlag.OPEN,
+        quantity=1,
+        order_type=OrderType.LIMIT,
+        limit_price=Decimal("1909"),
+        reason="graph approved",
+    )
+    order = gateway.submit_order(intent)
+    rsp_info = SimpleNamespace(ErrorID=3, ErrorMsg="reject")
+
+    gateway._on_order_insert_error(SimpleNamespace(OrderRef=order.broker_order_ref), rsp_info)
+    gateway._on_order_action_error(SimpleNamespace(OrderRef=order.broker_order_ref), rsp_info)
+
+    events = gateway.drain_runtime_events()
+
+    assert [event.type for event in events] == [EventType.ORDER_REJECTED, EventType.CANCEL_REJECTED]
+    assert "reject" in events[0].payload["reason"]
+    assert "reject" in events[1].payload["reason"]
+
+
 def test_trader_gateway_disconnect_and_reconnect_generate_runtime_events() -> None:
     gateway = OpenCtpTraderGateway(make_ctp_config())
 

@@ -12,6 +12,8 @@ from autotrading.domain import (
     OrderType,
     RuntimeMode,
 )
+from autotrading.events import Event, EventType
+from autotrading.journal import JsonlEventJournal
 from autotrading.risk import RiskDecision
 from autotrading.runtime.orchestrator import RuntimeOrchestrator
 from tradingagents.futures.daily_graph import FuturesDailyDecision
@@ -73,6 +75,9 @@ class FakeRiskGateway:
 
 
 class FakeBroker:
+    def __init__(self) -> None:
+        self.runtime_events: list[Event] = []
+
     def submit_order(self, intent: OrderIntent) -> OrderRecord:
         return OrderRecord(
             order_id="order-1",
@@ -87,6 +92,11 @@ class FakeBroker:
             status=OrderStatus.SUBMITTED,
             reason="submitted",
         )
+
+    def drain_runtime_events(self) -> list[Event]:
+        events = list(self.runtime_events)
+        self.runtime_events.clear()
+        return events
 
 
 def test_orchestrator_runs_daily_plan_and_executes_intraday_decision(tmp_path) -> None:
@@ -119,3 +129,23 @@ def test_orchestrator_runs_daily_plan_and_executes_intraday_decision(tmp_path) -
     assert orchestrator.state.latest_daily_plan is not None
     assert record is not None
     assert record.status in {OrderStatus.SUBMITTED, OrderStatus.ACCEPTED}
+
+
+def test_orchestrator_drains_broker_runtime_events_to_journal(tmp_path) -> None:
+    broker = FakeBroker()
+    broker.runtime_events.append(Event(type=EventType.CTP_CONNECTED, payload={"channel": "trader"}))
+    event_journal_path = tmp_path / "events.jsonl"
+    orchestrator = RuntimeOrchestrator(
+        broker=broker,
+        daily_runner=fake_daily_runner,
+        intraday_runner=fake_intraday_runner,
+        risk_gateway=FakeRiskGateway(),
+        event_journal_path=event_journal_path,
+    )
+
+    drained = orchestrator.drain_broker_runtime_events()
+
+    events = list(JsonlEventJournal(event_journal_path).read_all())
+    assert [event.type for event in drained] == [EventType.CTP_CONNECTED]
+    assert [event.type for event in events] == [EventType.CTP_CONNECTED]
+    assert broker.runtime_events == []

@@ -264,8 +264,17 @@ enabled: true
     )
 
     class FakeBroker(FakeCtpAdapter):
+        def __init__(self, positions: list[PositionSnapshot] | None = None) -> None:
+            super().__init__(positions=positions)
+            self.runtime_events: list[Event] = []
+
+        def connect(self) -> None:
+            super().connect()
+            self.runtime_events.append(Event(type=EventType.CTP_CONNECTED, payload={"channel": "trader"}))
+
         def subscribe_market_data(self, instrument_ids: list[str]) -> None:
             self.calls.append("subscribe_market_data")
+            self.runtime_events.append(Event(type=EventType.CTP_CONNECTED, payload={"channel": "market"}))
 
         def latest_tick(self, instrument_id: str):
             self.calls.append("latest_tick")
@@ -275,6 +284,11 @@ enabled: true
                 update_time="09:30:00",
                 last_price=Decimal("1909"),
             )
+
+        def drain_runtime_events(self) -> list[Event]:
+            events = list(self.runtime_events)
+            self.runtime_events.clear()
+            return events
 
     class FakeLlm:
         pass
@@ -312,6 +326,8 @@ enabled: true
     assert len(run_dirs) == 1
     events = list(JsonlEventJournal(run_dirs[0] / "events.jsonl").read_all())
     runtime_errors = [event for event in events if event.type == EventType.RUNTIME_ERROR]
+    ctp_connected = [event for event in events if event.type == EventType.CTP_CONNECTED]
+    assert [event.payload["channel"] for event in ctp_connected] == ["trader", "market"]
     assert runtime_errors[-1].payload["stage"] == "daily_llm"
     assert "LLM daily failure" in runtime_errors[-1].payload["error"]
 

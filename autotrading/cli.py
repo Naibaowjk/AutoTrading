@@ -313,6 +313,7 @@ def run_simnow(
         runtime_stage = "connect_ctp"
         broker.connect()
         orchestrator.state.connected = True
+        _drain_broker_runtime_events(orchestrator, logger)
         runtime_stage = "query_account"
         account = broker.query_account()
         runtime_stage = "query_positions"
@@ -324,6 +325,7 @@ def run_simnow(
 
         runtime_stage = "subscribe_market_data"
         broker.subscribe_market_data([instrument.instrument_id])
+        _drain_broker_runtime_events(orchestrator, logger)
         runtime_stage = "wait_market_tick"
         daily_tick = _wait_for_latest_tick(broker, instrument.instrument_id, timeout_seconds=ctp.query_timeout_seconds)
         runtime_stage = "daily_llm"
@@ -342,6 +344,7 @@ def run_simnow(
             tick = broker.latest_tick(instrument.instrument_id)
             runtime_stage = "intraday_llm_or_execution"
             order = orchestrator.handle_tick(tick)
+            _drain_broker_runtime_events(orchestrator, logger)
             if order is not None:
                 logger.info("order submitted order_id=%s instrument=%s status=%s", order.order_id, order.instrument_id, order.status)
             if once:
@@ -350,6 +353,7 @@ def run_simnow(
     except Exception as exc:
         if orchestrator is not None:
             orchestrator.state.last_error = str(exc)
+            _drain_broker_runtime_events(orchestrator, logger)
         logger.exception("run-simnow failed")
         journal.append(Event(type=EventType.RUNTIME_ERROR, payload={"stage": runtime_stage, "error": str(exc)}))
         _write_runtime_daily_report(run_dir, local_day, instrument.instrument_id, ctp.mode.value, run_id, journal)
@@ -644,6 +648,11 @@ def _create_llms(config: LlmConfig) -> tuple[Any, Any]:
         **kwargs,
     )
     return deep_client.get_llm(), quick_client.get_llm()
+
+
+def _drain_broker_runtime_events(orchestrator: RuntimeOrchestrator, logger: Any) -> None:
+    for event in orchestrator.drain_broker_runtime_events():
+        logger.info("broker runtime event type=%s payload=%s", event.type.value, event.payload)
 
 
 def _text_preview(value: Any, *, limit: int = 120) -> str:

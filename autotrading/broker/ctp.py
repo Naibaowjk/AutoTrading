@@ -588,6 +588,8 @@ class OpenCtpTraderGateway:
                 status_msg = _text(getattr(raw, "StatusMsg", ""))
                 if status_msg:
                     order.reason = status_msg
+            event_type = EventType.ORDER_REJECTED if order.status == OrderStatus.REJECTED else EventType.ORDER
+            self._runtime_events.append(Event(type=event_type, payload=order.model_dump(mode="json")))
 
     def _on_trade(self, raw: Any) -> None:
         order_ref = _text(getattr(raw, "OrderRef", ""))
@@ -603,8 +605,15 @@ class OpenCtpTraderGateway:
         )
         with self._lock:
             self._trades.append(trade)
+            self._runtime_events.append(Event(type=EventType.TRADE, payload=trade.model_dump(mode="json")))
 
-    def _on_order_error(self, raw: Any, rsp_info: Any) -> None:
+    def _on_order_insert_error(self, raw: Any, rsp_info: Any) -> None:
+        self._on_order_error(raw, rsp_info, event_type=EventType.ORDER_REJECTED)
+
+    def _on_order_action_error(self, raw: Any, rsp_info: Any) -> None:
+        self._on_order_error(raw, rsp_info, event_type=EventType.CANCEL_REJECTED)
+
+    def _on_order_error(self, raw: Any, rsp_info: Any, *, event_type: EventType = EventType.ORDER_REJECTED) -> None:
         order_ref = _text(getattr(raw, "OrderRef", ""))
         if not order_ref:
             return
@@ -612,8 +621,16 @@ class OpenCtpTraderGateway:
             order_id = self._order_ids_by_ref.get(order_ref)
             order = self._orders.get(order_id) if order_id else None
             if order is not None:
-                order.status = OrderStatus.REJECTED
                 order.reason = _format_rsp_error("order", rsp_info)
+                if event_type == EventType.ORDER_REJECTED:
+                    order.status = OrderStatus.REJECTED
+                    payload = order.model_dump(mode="json")
+                else:
+                    payload = {
+                        **order.model_dump(mode="json"),
+                        "reason": order.reason,
+                    }
+                self._runtime_events.append(Event(type=event_type, payload=payload))
 
     def _require_connected(self) -> None:
         if not self._connected:
@@ -1031,10 +1048,10 @@ def _create_trader_spi(tdapi: Any, gateway: OpenCtpTraderGateway) -> Any:
             bIsLast: bool,
         ) -> None:
             if _rsp_info_has_error(pRspInfo):
-                gateway._on_order_error(pInputOrder, pRspInfo)
+                gateway._on_order_insert_error(pInputOrder, pRspInfo)
 
         def OnErrRtnOrderInsert(self, pInputOrder: Any, pRspInfo: Any) -> None:
-            gateway._on_order_error(pInputOrder, pRspInfo)
+            gateway._on_order_insert_error(pInputOrder, pRspInfo)
 
         def OnRspOrderAction(
             self,
@@ -1044,9 +1061,9 @@ def _create_trader_spi(tdapi: Any, gateway: OpenCtpTraderGateway) -> Any:
             bIsLast: bool,
         ) -> None:
             if _rsp_info_has_error(pRspInfo):
-                gateway._on_order_error(pInputOrderAction, pRspInfo)
+                gateway._on_order_action_error(pInputOrderAction, pRspInfo)
 
         def OnErrRtnOrderAction(self, pOrderAction: Any, pRspInfo: Any) -> None:
-            gateway._on_order_error(pOrderAction, pRspInfo)
+            gateway._on_order_action_error(pOrderAction, pRspInfo)
 
     return TraderSpi()

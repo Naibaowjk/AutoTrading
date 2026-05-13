@@ -57,6 +57,15 @@ class RuntimeOrchestrator:
         self.journal.append(Event(type=EventType.AGENT_DECISION, payload=_payload(decision)))
         return decision
 
+    def drain_broker_runtime_events(self) -> list[Event]:
+        drain = getattr(self.broker, "drain_runtime_events", None)
+        if drain is None:
+            return []
+        events = list(drain())
+        for event in events:
+            self.journal.append(event)
+        return events
+
     def handle_tick(self, tick: MarketTickSnapshot) -> OrderRecord | None:
         self.state.set_tick(tick)
         self.journal.append(Event(type=EventType.MARKET_TICK, payload=tick.model_dump(mode="json")))
@@ -111,6 +120,7 @@ class RuntimeOrchestrator:
         record = self.broker.submit_order(runtime_intent)
         self.orders_today += 1
         self.journal.append(Event(type=EventType.ORDER, payload=record.model_dump(mode="json")))
+        self.drain_broker_runtime_events()
         return record
 
     def _require_account(self) -> AccountSnapshot:
