@@ -240,6 +240,7 @@ def paper_demo(
             max_short_qty=max(quantity, 1),
             max_margin_used=Decimal("10000"),
             max_orders_per_day=3,
+            max_order_quantity=max(quantity, 1),
             live_unlocked=False,
             allowed_instruments={instrument_id},
         )
