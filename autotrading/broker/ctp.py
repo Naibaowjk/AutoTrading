@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Event as ThreadingEvent
 from threading import Lock
 from time import monotonic, sleep
+from types import SimpleNamespace
 from typing import Any, Callable, Protocol
 from uuid import uuid4
 
@@ -562,7 +563,7 @@ class OpenCtpTraderGateway:
             if _rsp_info_has_error(rsp_info):
                 pending.error = CtpGatewayError(_format_rsp_error(pending.name, rsp_info))
             elif data is not None:
-                pending.rows.append(data)
+                pending.rows.append(_snapshot_ctp_response(pending.name, data))
             if is_last or pending.error is not None:
                 pending.event.set()
 
@@ -869,6 +870,48 @@ def _format_rsp_error(name: str, rsp_info: Any) -> str:
     error_id = _integer(getattr(rsp_info, "ErrorID", 0))
     message = _text(getattr(rsp_info, "ErrorMsg", ""))
     return f"CTP {name} failed: ErrorID={error_id}, ErrorMsg={message}"
+
+
+_RESPONSE_FIELDS: dict[str, tuple[str, ...]] = {
+    "login": ("TradingDay", "FrontID", "SessionID", "MaxOrderRef"),
+    "query trading account": (
+        "TradingDay",
+        "Balance",
+        "Available",
+        "CurrMargin",
+        "PositionProfit",
+        "CloseProfit",
+    ),
+    "query investor positions": (
+        "InstrumentID",
+        "reserve1",
+        "PosiDirection",
+        "Position",
+        "LongFrozen",
+        "ShortFrozen",
+        "OpenCost",
+    ),
+    "settlement confirmation": ("TradingDay", "BrokerID", "InvestorID"),
+    "authenticate": ("BrokerID", "UserID", "AppID"),
+}
+
+
+def _snapshot_ctp_response(name: str, data: Any) -> SimpleNamespace:
+    fields = _RESPONSE_FIELDS.get(name)
+    if fields is None:
+        fields = tuple(
+            field
+            for field in dir(data)
+            if not field.startswith("_") and not callable(_safe_getattr(data, field))
+        )
+    return SimpleNamespace(**{field: _safe_getattr(data, field) for field in fields})
+
+
+def _safe_getattr(data: Any, field: str) -> Any:
+    try:
+        return getattr(data, field)
+    except Exception:
+        return None
 
 
 def _load_tdapi() -> Any:

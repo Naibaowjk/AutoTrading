@@ -1,7 +1,12 @@
 from decimal import Decimal
 from types import SimpleNamespace
 
-from autotrading.broker.ctp import CtpBrokerAdapter, _map_ctp_account, _map_ctp_positions
+from autotrading.broker.ctp import (
+    CtpBrokerAdapter,
+    OpenCtpTraderGateway,
+    _map_ctp_account,
+    _map_ctp_positions,
+)
 from autotrading.config import CtpConfig
 from autotrading.domain import (
     AccountSnapshot,
@@ -167,6 +172,29 @@ def test_map_ctp_account_to_domain_snapshot():
     assert account.margin_used == Decimal("12000.75")
     assert account.daily_pnl == Decimal("14.5")
     assert account.mode == RuntimeMode.LIVE
+
+
+def test_trader_gateway_copies_ctp_callback_rows_before_callback_memory_changes():
+    gateway = OpenCtpTraderGateway(make_ctp_config())
+    request_id, pending = gateway._new_pending("query trading account")
+    raw = SimpleNamespace(
+        TradingDay="20260513",
+        Balance=100000.25,
+        Available=88000.5,
+        CurrMargin=12000.75,
+        PositionProfit=-25.5,
+        CloseProfit=40,
+    )
+
+    gateway._record_response(request_id, raw, rsp_info=None, is_last=True)
+    raw.TradingDay = "蝎鄌"
+    raw.Balance = Decimal("3.37751211E-314")
+
+    rows = gateway._wait_for_pending(request_id, pending)
+    account = _map_ctp_account(rows[-1], mode=RuntimeMode.CTP_SIM)
+
+    assert account.trading_day == "20260513"
+    assert account.equity == Decimal("100000.25")
 
 
 def test_map_ctp_positions_aggregates_long_and_short_rows():
