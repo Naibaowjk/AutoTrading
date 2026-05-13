@@ -13,11 +13,13 @@ from autotrading.domain import (
     OrderType,
     RuntimeMode,
 )
+from autotrading.events import Event, EventType
 
 
 class FakeOrderGateway:
     def __init__(self) -> None:
         self.orders: dict[str, OrderRecord] = {}
+        self.runtime_events = [Event(type=EventType.CTP_CONNECTED, payload={})]
 
     def connect(self) -> None:
         return None
@@ -60,6 +62,11 @@ class FakeOrderGateway:
         if order is not None:
             order.status = OrderStatus.CANCELED
         return order
+
+    def drain_runtime_events(self) -> list[Event]:
+        events = list(self.runtime_events)
+        self.runtime_events.clear()
+        return events
 
 
 def make_ctp_config() -> CtpConfig:
@@ -112,6 +119,15 @@ def test_cancel_order_uses_broker_identifiers() -> None:
 
     assert canceled is not None
     assert canceled.status == OrderStatus.CANCELED
+
+
+def test_ctp_adapter_drains_gateway_runtime_events() -> None:
+    adapter = CtpBrokerAdapter(make_ctp_config(), gateway=FakeOrderGateway())
+
+    events = adapter.drain_runtime_events()
+
+    assert [event.type for event in events] == [EventType.CTP_CONNECTED]
+    assert adapter.drain_runtime_events() == []
 
 
 class FakeInputOrderField:
@@ -224,3 +240,20 @@ def test_trader_gateway_builds_ctp_cancel_request_from_stored_order() -> None:
     assert req.SessionID == 22
     assert req.InstrumentID == "UR609"
     assert req.ActionFlag == "0"
+
+
+def test_trader_gateway_disconnect_and_reconnect_generate_runtime_events() -> None:
+    gateway = OpenCtpTraderGateway(make_ctp_config())
+
+    gateway._on_front_connected()
+    first_events = gateway.drain_runtime_events()
+    assert [event.type for event in first_events] == [EventType.CTP_CONNECTED]
+
+    gateway._on_front_disconnected(0x1001)
+    disconnected_events = gateway.drain_runtime_events()
+    assert disconnected_events[0].type == EventType.CTP_DISCONNECTED
+    assert disconnected_events[0].payload["reason"] == 0x1001
+
+    gateway._on_front_connected()
+    reconnected_events = gateway.drain_runtime_events()
+    assert [event.type for event in reconnected_events] == [EventType.CTP_RECONNECTED]

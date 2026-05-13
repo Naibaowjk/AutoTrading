@@ -24,6 +24,7 @@ from autotrading.domain import (
     RuntimeMode,
     TradeRecord,
 )
+from autotrading.events import Event, EventType
 
 
 class CtpGatewayError(RuntimeError):
@@ -51,6 +52,8 @@ class CtpGatewayProtocol(Protocol):
 
     def cancel_order(self, order_id: str) -> OrderRecord | None: ...
 
+    def drain_runtime_events(self) -> list[Event]: ...
+
 
 class CtpMarketGatewayProtocol(Protocol):
     def connect(self) -> None: ...
@@ -60,6 +63,8 @@ class CtpMarketGatewayProtocol(Protocol):
     def subscribe_market_data(self, instrument_ids: list[str]) -> None: ...
 
     def latest_tick(self, instrument_id: str) -> MarketTickSnapshot: ...
+
+    def drain_runtime_events(self) -> list[Event]: ...
 
 
 class CtpBrokerAdapter:
@@ -103,6 +108,12 @@ class CtpBrokerAdapter:
     def cancel_order(self, order_id: str) -> OrderRecord | None:
         return self._gateway.cancel_order(order_id)
 
+    def drain_runtime_events(self) -> list[Event]:
+        return [
+            *self._gateway.drain_runtime_events(),
+            *self._market_gateway.drain_runtime_events(),
+        ]
+
 
 class OpenCtpMarketGateway:
     def __init__(self, config: CtpConfig):
@@ -112,7 +123,9 @@ class OpenCtpMarketGateway:
         self._spi: Any | None = None
         self._front_connected = ThreadingEvent()
         self._connected = False
+        self._front_connected_once = False
         self._latest_ticks: dict[str, MarketTickSnapshot] = {}
+        self._runtime_events: list[Event] = []
 
     def connect(self) -> None:
         if self._connected:
@@ -140,10 +153,15 @@ class OpenCtpMarketGateway:
     def disconnect(self) -> None:
         api = self._api
         self._api = None
+        was_connected = self._connected
         self._connected = False
         if api is not None:
             api.Release()
         self._spi = None
+        if was_connected:
+            self._runtime_events.append(
+                Event(type=EventType.CTP_DISCONNECTED, payload={"reason": "manual", "channel": "market"})
+            )
 
     def subscribe_market_data(self, instrument_ids: list[str]) -> None:
         if not self._connected:
@@ -159,6 +177,11 @@ class OpenCtpMarketGateway:
         except KeyError as exc:
             raise CtpGatewayError(f"No market tick cached for {instrument_id}") from exc
 
+    def drain_runtime_events(self) -> list[Event]:
+        events = list(self._runtime_events)
+        self._runtime_events.clear()
+        return events
+
     def _login(self) -> None:
         mdapi = self._require_mdapi()
         req = mdapi.CThostFtdcReqUserLoginField()
@@ -170,10 +193,16 @@ class OpenCtpMarketGateway:
             raise CtpGatewayError(f"CTP market login request rejected locally, ret={ret}")
 
     def _on_front_connected(self) -> None:
+        event_type = EventType.CTP_RECONNECTED if self._front_connected_once else EventType.CTP_CONNECTED
+        self._runtime_events.append(Event(type=event_type, payload={"channel": "market"}))
+        self._front_connected_once = True
         self._front_connected.set()
 
     def _on_front_disconnected(self, reason: int) -> None:
         self._connected = False
+        self._runtime_events.append(
+            Event(type=EventType.CTP_DISCONNECTED, payload={"reason": reason, "channel": "market"})
+        )
 
     def _on_depth_market_data(self, data: Any) -> None:
         tick = _map_market_tick(data)
@@ -214,11 +243,13 @@ class OpenCtpTraderGateway:
         self._front_id: int | None = None
         self._session_id: int | None = None
         self._connected = False
+        self._front_connected_once = False
         self._disconnected_reason: int | None = None
         self._last_query_sent_at = 0.0
         self._orders: dict[str, OrderRecord] = {}
         self._order_ids_by_ref: dict[str, str] = {}
         self._trades: list[TradeRecord] = []
+        self._runtime_events: list[Event] = []
 
     def connect(self) -> None:
         if self._connected:
@@ -263,10 +294,15 @@ class OpenCtpTraderGateway:
     def disconnect(self) -> None:
         api = self._api
         self._api = None
+        was_connected = self._connected
         self._connected = False
         if api is not None:
             api.Release()
         self._spi = None
+        if was_connected:
+            self._runtime_events.append(
+                Event(type=EventType.CTP_DISCONNECTED, payload={"reason": "manual", "channel": "trader"})
+            )
 
     def query_account(self) -> AccountSnapshot:
         self._require_connected()
@@ -373,6 +409,11 @@ class OpenCtpTraderGateway:
         if ret != 0:
             raise CtpGatewayError(f"CTP order cancel request was rejected locally, ret={ret}")
         return order
+
+    def drain_runtime_events(self) -> list[Event]:
+        events = list(self._runtime_events)
+        self._runtime_events.clear()
+        return events
 
     def _authenticate(self) -> None:
         tdapi = self._require_tdapi()
@@ -490,11 +531,17 @@ class OpenCtpTraderGateway:
             sleep(remaining)
 
     def _on_front_connected(self) -> None:
+        event_type = EventType.CTP_RECONNECTED if self._front_connected_once else EventType.CTP_CONNECTED
+        self._runtime_events.append(Event(type=event_type, payload={"channel": "trader"}))
+        self._front_connected_once = True
         self._front_connected.set()
 
     def _on_front_disconnected(self, reason: int) -> None:
         self._disconnected_reason = reason
         self._connected = False
+        self._runtime_events.append(
+            Event(type=EventType.CTP_DISCONNECTED, payload={"reason": reason, "channel": "trader"})
+        )
         self._front_connected.set()
         with self._lock:
             for pending in self._pending.values():
