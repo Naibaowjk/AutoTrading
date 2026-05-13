@@ -14,6 +14,7 @@ from tradingagents.futures_schemas import (
     FuturesDailyPlan,
     FuturesTriggerCondition,
 )
+from autotrading.cli import _load_cached_daily_decision
 
 
 def test_write_daily_report_creates_markdown_and_json(tmp_path):
@@ -56,6 +57,28 @@ def test_trading_report_mentions_simnow_orders_and_agent_runs(tmp_path):
     assert "拒单记录" in text
     assert "系统/柜台错误" in text
     assert "api key invalid" in text
+
+
+def test_trading_report_does_not_show_successful_connections_as_errors(tmp_path):
+    events = [
+        Event(type=EventType.CTP_CONNECTED, payload={"channel": "trader"}),
+        Event(type=EventType.CTP_CONNECTED, payload={"channel": "market"}),
+        Event(type=EventType.AGENT_DECISION, payload={"daily_plan": {"bias": "观望"}}),
+    ]
+
+    outputs = write_daily_report(
+        report_dir=tmp_path,
+        trading_day="2026-05-14",
+        instrument_id="UR609",
+        mode="ctp_sim",
+        events=events,
+        run_id="simnow-ok",
+    )
+    text = outputs.markdown_path.read_text(encoding="utf-8")
+
+    error_section = text.split("## 系统/柜台错误", 1)[1].split("## 原始事件", 1)[0]
+    assert "_无_" in error_section
+    assert '"channel": "market"' not in error_section
 
 
 def test_write_analysis_report_creates_markdown_and_json(tmp_path):
@@ -105,6 +128,42 @@ def test_write_analysis_report_creates_markdown_and_json(tmp_path):
     assert "DailyPlan" in markdown
     assert "Agent notes" in markdown
     assert "UR609" in outputs.json_path.read_text(encoding="utf-8")
+
+
+def test_load_cached_daily_decision_reuses_same_day_analysis(tmp_path):
+    daily_decision = FuturesDailyDecision(
+        instrument_id="UR609",
+        trading_day="20260514",
+        daily_plan=FuturesDailyPlan(
+            instrument_id="UR609\n",
+            bias="观望\n",
+            thesis="等待",
+            max_exposure_hands=1,
+            key_levels=[Decimal("1900")],
+            invalidation_conditions=[],
+            triggers=[],
+        ),
+        agent_notes=["daily_graph_complete"],
+    )
+    report = UreaDailyAnalysisReport(
+        instrument_id="UR609",
+        trading_day="20260514",
+        daily_decision=daily_decision,
+        markdown="# report\n",
+    )
+    write_analysis_report(
+        report_dir=tmp_path / "run1" / "reports",
+        report=report,
+        events=[],
+        run_id="run1",
+    )
+
+    cached = _load_cached_daily_decision(tmp_path, "2026-05-14", "UR609")
+
+    assert cached is not None
+    assert cached.trading_day == "20260514"
+    assert cached.daily_plan.instrument_id == "UR609"
+    assert cached.daily_plan.bias == "观望"
 
 
 def test_paper_demo_cli_runs_and_writes_outputs(tmp_path):
@@ -376,6 +435,47 @@ reasoning_effort: high
     assert result.exit_code == 0
     assert "llm config ok" in result.stdout
     assert fake_deep.prompts == ["ping"]
+
+
+def test_create_llms_passes_timeout_and_retry_settings(monkeypatch, tmp_path):
+    from autotrading.cli import _create_llms
+    from autotrading.config import load_llm_config
+
+    config_path = tmp_path / "llm.yml"
+    config_path.write_text(
+        """
+provider: glm
+deep_model: glm-4.7
+quick_model: glm-4.7
+api_key_env: ZHIPU_API_KEY
+base_url: "https://open.bigmodel.cn/api/paas/v4/"
+timeout_seconds: 12
+max_retries: 1
+""".strip(),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ZHIPU_API_KEY", "unit-key")
+    calls = []
+
+    class FakeClient:
+        def __init__(self, model: str):
+            self.model = model
+
+        def get_llm(self):
+            return self.model
+
+    def fake_create_llm_client(**kwargs):
+        calls.append(kwargs)
+        return FakeClient(kwargs["model"])
+
+    monkeypatch.setattr("autotrading.cli.create_llm_client", fake_create_llm_client)
+
+    deep, quick = _create_llms(load_llm_config(config_path))
+
+    assert (deep, quick) == ("glm-4.7", "glm-4.7")
+    assert calls[0]["timeout"] == 12
+    assert calls[0]["max_retries"] == 1
+    assert calls[0]["api_key"] == "unit-key"
 
 
 def test_llm_doctor_reports_model_errors_without_traceback(monkeypatch, tmp_path):

@@ -167,8 +167,6 @@ def _build_summary(events: list[Event]) -> dict[str, Any]:
     runtime_error = (
         _last_payload(events, EventType.RUNTIME_ERROR)
         or _last_payload(events, EventType.CTP_DISCONNECTED)
-        or _last_payload(events, EventType.CTP_RECONNECTED)
-        or _last_payload(events, EventType.CTP_CONNECTED)
     )
 
     return {

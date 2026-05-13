@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import StrEnum
@@ -21,6 +22,7 @@ from autotrading.config import (
     load_ctp_config,
     load_instrument_config,
     load_llm_config,
+    load_local_env_file,
     load_risk_config,
     load_runtime_config,
 )
@@ -329,7 +331,13 @@ def run_simnow(
         runtime_stage = "wait_market_tick"
         daily_tick = _wait_for_latest_tick(broker, instrument.instrument_id, timeout_seconds=ctp.query_timeout_seconds)
         runtime_stage = "daily_llm"
-        daily_decision = orchestrator.run_daily_plan()
+        daily_decision = _load_cached_daily_decision(runtime.run_dir, daily_tick.trading_day, instrument.instrument_id)
+        if daily_decision is not None:
+            orchestrator.state.latest_daily_plan = daily_decision.daily_plan
+            journal.append(Event(type=EventType.AGENT_DECISION, payload=daily_decision.model_dump(mode="json")))
+            logger.info("daily plan loaded from cache instrument=%s trading_day=%s", instrument.instrument_id, daily_tick.trading_day)
+        else:
+            daily_decision = orchestrator.run_daily_plan()
         runtime_stage = "write_analysis_report"
         analysis_outputs = write_analysis_report(
             report_dir=run_dir / "reports",
@@ -631,10 +639,13 @@ def _load_risk_limits(path: Path) -> RiskLimits:
 
 
 def _create_llms(config: LlmConfig) -> tuple[Any, Any]:
+    _load_local_env_files()
     api_key = config.resolve_api_key()
     kwargs: dict[str, Any] = {"api_key": api_key}
     if config.reasoning_effort:
         kwargs["thinking_level"] = config.reasoning_effort
+    kwargs["timeout"] = config.timeout_seconds
+    kwargs["max_retries"] = config.max_retries
     deep_client = create_llm_client(
         provider=config.provider,
         model=config.deep_model,
@@ -648,6 +659,45 @@ def _create_llms(config: LlmConfig) -> tuple[Any, Any]:
         **kwargs,
     )
     return deep_client.get_llm(), quick_client.get_llm()
+
+
+def _load_local_env_files() -> None:
+    for path in (Path(".env.local"), Path(".env")):
+        load_local_env_file(path)
+
+
+def _load_cached_daily_decision(
+    run_dir: str | Path,
+    trading_day: str,
+    instrument_id: str,
+) -> FuturesDailyDecision | None:
+    normalized_day = _normalize_trading_day(trading_day)
+    root = Path(run_dir)
+    if not root.exists():
+        return None
+
+    candidates = sorted(
+        root.glob(f"*/reports/*-{instrument_id}-analysis.json"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    for path in candidates:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if _normalize_trading_day(str(data.get("trading_day", ""))) != normalized_day:
+                continue
+            if data.get("instrument_id") != instrument_id:
+                continue
+            decision = data.get("analysis", {}).get("daily_decision")
+            if decision:
+                return FuturesDailyDecision.model_validate(decision)
+        except Exception:
+            continue
+    return None
+
+
+def _normalize_trading_day(value: str) -> str:
+    return value.replace("-", "")
 
 
 def _drain_broker_runtime_events(orchestrator: RuntimeOrchestrator, logger: Any) -> None:

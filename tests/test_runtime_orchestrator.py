@@ -149,3 +149,39 @@ def test_orchestrator_drains_broker_runtime_events_to_journal(tmp_path) -> None:
     assert [event.type for event in drained] == [EventType.CTP_CONNECTED]
     assert [event.type for event in events] == [EventType.CTP_CONNECTED]
     assert broker.runtime_events == []
+
+
+def test_orchestrator_skips_unsupported_trigger_expressions(tmp_path) -> None:
+    def daily_runner_with_complex_trigger(**kwargs):
+        decision = fake_daily_runner(**kwargs)
+        decision.daily_plan.triggers[0].expression = "last_price >= 1900 && volume > 20日均量的1.2倍"
+        return decision
+
+    orchestrator = RuntimeOrchestrator(
+        broker=FakeBroker(),
+        daily_runner=daily_runner_with_complex_trigger,
+        intraday_runner=fake_intraday_runner,
+        risk_gateway=FakeRiskGateway(),
+        event_journal_path=tmp_path / "events.jsonl",
+    )
+    orchestrator.bootstrap(
+        account=AccountSnapshot(
+            trading_day="20260513",
+            equity=Decimal("100000"),
+            available=Decimal("90000"),
+            margin_used=Decimal("10000"),
+            mode=RuntimeMode.CTP_SIM,
+        )
+    )
+
+    orchestrator.run_daily_plan()
+    record = orchestrator.handle_tick(
+        MarketTickSnapshot(
+            instrument_id="UR609",
+            trading_day="20260513",
+            update_time="09:31:00",
+            last_price=Decimal("1910"),
+        )
+    )
+
+    assert record is None

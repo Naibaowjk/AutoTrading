@@ -61,6 +61,8 @@ class LlmConfig(BaseModel):
     api_key_env: str = Field(min_length=1)
     base_url: str | None = None
     reasoning_effort: str | None = None
+    timeout_seconds: int = Field(default=45, ge=1)
+    max_retries: int = Field(default=1, ge=0)
 
     def resolve_api_key(self) -> str:
         value = os.getenv(self.api_key_env)
@@ -109,8 +111,36 @@ def load_instrument_config(path: str | Path) -> InstrumentConfig:
     return InstrumentConfig.model_validate(_read_yaml(path))
 
 
+def load_local_env_file(path: str | Path, *, override: bool = False) -> dict[str, str]:
+    env_path = Path(path)
+    if not env_path.exists():
+        return {}
+
+    loaded: dict[str, str] = {}
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = _strip_env_value(value.strip())
+        if not key:
+            continue
+        if not override and os.getenv(key):
+            continue
+        os.environ[key] = value
+        loaded[key] = value
+    return loaded
+
+
 def _read_yaml(path: str | Path) -> dict[str, Any]:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"Config file must contain a YAML mapping: {path}")
     return data
+
+
+def _strip_env_value(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        return value[1:-1]
+    return value

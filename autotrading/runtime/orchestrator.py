@@ -134,7 +134,11 @@ class RuntimeOrchestrator:
 
 def first_matching_trigger(daily_plan: Any, tick: MarketTickSnapshot) -> Any | None:
     for trigger in getattr(daily_plan, "triggers", []):
-        if evaluate_trigger_expression(trigger.expression, tick=tick):
+        try:
+            matched = evaluate_trigger_expression(trigger.expression, tick=tick)
+        except ValueError:
+            continue
+        if matched:
             return trigger
     return None
 
