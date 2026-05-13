@@ -67,6 +67,32 @@ def doctor() -> None:
     typer.echo("autotrading environment ok")
 
 
+@app.command("llm-doctor")
+def llm_doctor(config: Path = typer.Option(Path("config/llm.yml"), "--config", help="LLM YAML config path")) -> None:
+    try:
+        llm_config = load_llm_config(config)
+    except Exception as exc:
+        typer.echo("llm config failed")
+        typer.echo(f"config: {config}")
+        typer.echo(f"error: {_text_preview(exc, limit=500)}")
+        raise typer.Exit(code=1) from exc
+
+    try:
+        deep_llm, _quick_llm = _create_llms(llm_config)
+        response = deep_llm.invoke("ping")
+    except Exception as exc:
+        typer.echo("llm config failed")
+        typer.echo(f"provider: {llm_config.provider}")
+        typer.echo(f"deep_model: {llm_config.deep_model}")
+        typer.echo(f"error: {_text_preview(exc, limit=500)}")
+        raise typer.Exit(code=1) from exc
+
+    typer.echo("llm config ok")
+    typer.echo(f"provider: {llm_config.provider}")
+    typer.echo(f"deep_model: {llm_config.deep_model}")
+    typer.echo(f"response: {_text_preview(getattr(response, 'content', response))}")
+
+
 @ctp_app.command("doctor")
 def ctp_doctor(config: Path = typer.Option(..., "--config", help="CTP YAML config path")) -> None:
     ctp_config = load_ctp_config(config)
@@ -239,57 +265,70 @@ def run_simnow(
 
     journal_path = run_dir / "events.jsonl"
     journal = JsonlEventJournal(journal_path)
-    broker = _make_ctp_adapter(ctp)
-    deep_llm, quick_llm = _create_llms(llm)
-    daily_tick: MarketTickSnapshot | None = None
-
-    def daily_runner(**kwargs: Any) -> FuturesDailyDecision:
-        if daily_tick is None:
-            raise RuntimeError("daily market tick is not initialized")
-        account = kwargs["account"]
-        positions = kwargs.get("positions") or []
-        position = _position_context_for_instrument(positions, instrument.instrument_id)
-        return run_daily_futures_graph(
-            market=_market_context_from_tick(daily_tick, instrument),
-            account=_futures_account_context(account, position),
-            deep_llm=deep_llm,
-            quick_llm=quick_llm,
-        )
-
-    def intraday_runner(**kwargs: Any):
-        tick = kwargs["tick"]
-        trigger = kwargs["trigger"]
-        account = kwargs["account"]
-        positions = kwargs.get("positions") or []
-        position = _position_context_for_instrument(positions, instrument.instrument_id)
-        return run_intraday_futures_graph(
-            market=_market_context_from_tick(tick, instrument),
-            account=_futures_account_context(account, position),
-            trigger_reason=f"{trigger.name}: {trigger.rationale}",
-            quick_llm=quick_llm,
-        )
-
-    orchestrator = RuntimeOrchestrator(
-        broker=broker,
-        daily_runner=daily_runner,
-        intraday_runner=intraday_runner,
-        risk_gateway=RiskGateway(limits),
-        event_journal_path=journal_path,
-    )
+    broker: CtpBrokerAdapter | None = None
+    orchestrator: RuntimeOrchestrator | None = None
+    runtime_stage = "initialize"
 
     try:
+        runtime_stage = "create_broker"
+        broker = _make_ctp_adapter(ctp)
+        runtime_stage = "create_llm"
+        deep_llm, quick_llm = _create_llms(llm)
+        daily_tick: MarketTickSnapshot | None = None
+
+        def daily_runner(**kwargs: Any) -> FuturesDailyDecision:
+            if daily_tick is None:
+                raise RuntimeError("daily market tick is not initialized")
+            account = kwargs["account"]
+            positions = kwargs.get("positions") or []
+            position = _position_context_for_instrument(positions, instrument.instrument_id)
+            return run_daily_futures_graph(
+                market=_market_context_from_tick(daily_tick, instrument),
+                account=_futures_account_context(account, position),
+                deep_llm=deep_llm,
+                quick_llm=quick_llm,
+            )
+
+        def intraday_runner(**kwargs: Any):
+            tick = kwargs["tick"]
+            trigger = kwargs["trigger"]
+            account = kwargs["account"]
+            positions = kwargs.get("positions") or []
+            position = _position_context_for_instrument(positions, instrument.instrument_id)
+            return run_intraday_futures_graph(
+                market=_market_context_from_tick(tick, instrument),
+                account=_futures_account_context(account, position),
+                trigger_reason=f"{trigger.name}: {trigger.rationale}",
+                quick_llm=quick_llm,
+            )
+
+        orchestrator = RuntimeOrchestrator(
+            broker=broker,
+            daily_runner=daily_runner,
+            intraday_runner=intraday_runner,
+            risk_gateway=RiskGateway(limits),
+            event_journal_path=journal_path,
+        )
+
+        runtime_stage = "connect_ctp"
         broker.connect()
         orchestrator.state.connected = True
+        runtime_stage = "query_account"
         account = broker.query_account()
+        runtime_stage = "query_positions"
         positions = broker.query_positions()
         orchestrator.bootstrap(account=account, positions=positions)
         journal.append(Event(type=EventType.ACCOUNT, payload=account.model_dump(mode="json")))
         for position in positions:
             journal.append(Event(type=EventType.POSITION, payload=position.model_dump(mode="json")))
 
+        runtime_stage = "subscribe_market_data"
         broker.subscribe_market_data([instrument.instrument_id])
+        runtime_stage = "wait_market_tick"
         daily_tick = _wait_for_latest_tick(broker, instrument.instrument_id, timeout_seconds=ctp.query_timeout_seconds)
+        runtime_stage = "daily_llm"
         daily_decision = orchestrator.run_daily_plan()
+        runtime_stage = "write_analysis_report"
         analysis_outputs = write_analysis_report(
             report_dir=run_dir / "reports",
             report=_analysis_report_from_daily_decision(daily_decision),
@@ -299,7 +338,9 @@ def run_simnow(
         logger.info("analysis report written path=%s", analysis_outputs.markdown_path)
 
         while True:
+            runtime_stage = "read_market_tick"
             tick = broker.latest_tick(instrument.instrument_id)
+            runtime_stage = "intraday_llm_or_execution"
             order = orchestrator.handle_tick(tick)
             if order is not None:
                 logger.info("order submitted order_id=%s instrument=%s status=%s", order.order_id, order.instrument_id, order.status)
@@ -307,19 +348,21 @@ def run_simnow(
                 break
             sleep(runtime.intraday_trigger_interval_seconds)
     except Exception as exc:
-        orchestrator.state.last_error = str(exc)
+        if orchestrator is not None:
+            orchestrator.state.last_error = str(exc)
         logger.exception("run-simnow failed")
-        journal.append(Event(type=EventType.CTP_DISCONNECTED, payload={"error": str(exc)}))
+        journal.append(Event(type=EventType.RUNTIME_ERROR, payload={"stage": runtime_stage, "error": str(exc)}))
         _write_runtime_daily_report(run_dir, local_day, instrument.instrument_id, ctp.mode.value, run_id, journal)
         typer.echo(f"run-simnow failed: {exc}")
         typer.echo(f"run: {run_dir}")
         typer.echo(f"log: {Path(runtime.log_dir) / (local_day + '.log')}")
         raise typer.Exit(code=1) from exc
     finally:
-        try:
-            broker.disconnect()
-        except Exception:
-            logger.exception("broker disconnect failed")
+        if broker is not None:
+            try:
+                broker.disconnect()
+            except Exception:
+                logger.exception("broker disconnect failed")
 
     daily_outputs = _write_runtime_daily_report(run_dir, local_day, instrument.instrument_id, ctp.mode.value, run_id, journal)
     typer.echo(f"run-simnow complete: {run_dir}")
@@ -601,6 +644,13 @@ def _create_llms(config: LlmConfig) -> tuple[Any, Any]:
         **kwargs,
     )
     return deep_client.get_llm(), quick_client.get_llm()
+
+
+def _text_preview(value: Any, *, limit: int = 120) -> str:
+    text = str(value).replace("\n", " ")
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
 
 
 def _market_context_from_tick(tick: MarketTickSnapshot, instrument: InstrumentConfig) -> FuturesMarketContext:

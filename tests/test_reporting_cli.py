@@ -3,9 +3,10 @@ from decimal import Decimal
 
 from typer.testing import CliRunner
 
-from autotrading.domain import AccountSnapshot, PositionSnapshot, RuntimeMode
+from autotrading.domain import AccountSnapshot, MarketTickSnapshot, PositionSnapshot, RuntimeMode
 from autotrading.cli import app
 from autotrading.events import Event, EventType
+from autotrading.journal import JsonlEventJournal
 from autotrading.reporting import write_analysis_report, write_daily_report
 from tradingagents.futures.daily_graph import FuturesDailyDecision
 from tradingagents.futures.urea import UreaDailyAnalysisReport
@@ -36,7 +37,7 @@ def test_trading_report_mentions_simnow_orders_and_agent_runs(tmp_path):
         Event(type=EventType.AGENT_DECISION, payload={"action": "open_long", "quantity": 1}),
         Event(type=EventType.RISK_REJECTED, payload={"approved": False, "reasons": ["price tick"]}),
         Event(type=EventType.ORDER_REJECTED, payload={"reason": "exchange rejected"}),
-        Event(type=EventType.CTP_DISCONNECTED, payload={"error": "front disconnected"}),
+        Event(type=EventType.RUNTIME_ERROR, payload={"stage": "llm", "error": "api key invalid"}),
     ]
 
     outputs = write_daily_report(
@@ -54,7 +55,7 @@ def test_trading_report_mentions_simnow_orders_and_agent_runs(tmp_path):
     assert "订单与成交" in text
     assert "拒单记录" in text
     assert "系统/柜台错误" in text
-    assert "front disconnected" in text
+    assert "api key invalid" in text
 
 
 def test_write_analysis_report_creates_markdown_and_json(tmp_path):
@@ -200,6 +201,121 @@ def test_run_simnow_command_exists():
     assert "runtime-config" in result.stdout
 
 
+def test_run_simnow_records_daily_llm_runtime_stage(monkeypatch, tmp_path):
+    runtime_path = tmp_path / "runtime.yml"
+    runtime_path.write_text(
+        f"""
+timezone: Asia/Shanghai
+daily_research_time: "08:30"
+intraday_trigger_interval_seconds: 1
+web_host: "127.0.0.1"
+web_port: 8765
+log_dir: "{tmp_path / "logs"}"
+run_dir: "{tmp_path / "run"}"
+""".strip(),
+        encoding="utf-8",
+    )
+    ctp_path = tmp_path / "ctp.yml"
+    write_ctp_config(ctp_path)
+    llm_path = tmp_path / "llm.yml"
+    llm_path.write_text(
+        """
+provider: google
+deep_model: gemini-test
+quick_model: gemini-flash-test
+api_key_env: GOOGLE_API_KEY
+base_url: null
+reasoning_effort: high
+""".strip(),
+        encoding="utf-8",
+    )
+    risk_path = tmp_path / "risk.yml"
+    risk_path.write_text(
+        """
+allowed_instruments:
+  - UR609
+max_daily_loss: "500"
+max_long_qty: 1
+max_short_qty: 1
+max_margin_used: "10000"
+max_orders_per_day: 3
+max_cancels_per_day: 3
+max_order_quantity: 1
+allow_open_orders: true
+allow_close_orders: true
+instrument_price_ticks:
+  UR609: "1"
+live_unlocked: false
+""".strip(),
+        encoding="utf-8",
+    )
+    instrument_path = tmp_path / "urea.yml"
+    instrument_path.write_text(
+        """
+profile: urea
+exchange_id: CZCE
+product_id: UR
+instrument_id: UR609
+contract_multiplier: 20
+price_tick: "1"
+enabled: true
+""".strip(),
+        encoding="utf-8",
+    )
+
+    class FakeBroker(FakeCtpAdapter):
+        def subscribe_market_data(self, instrument_ids: list[str]) -> None:
+            self.calls.append("subscribe_market_data")
+
+        def latest_tick(self, instrument_id: str):
+            self.calls.append("latest_tick")
+            return MarketTickSnapshot(
+                instrument_id=instrument_id,
+                trading_day="20260513",
+                update_time="09:30:00",
+                last_price=Decimal("1909"),
+            )
+
+    class FakeLlm:
+        pass
+
+    broker = FakeBroker(positions=[])
+    monkeypatch.setattr("autotrading.cli._make_ctp_adapter", lambda config: broker)
+    monkeypatch.setattr("autotrading.cli._create_llms", lambda config: (FakeLlm(), FakeLlm()))
+
+    def fail_daily_graph(**kwargs):
+        raise RuntimeError("LLM daily failure")
+
+    monkeypatch.setattr("autotrading.cli.run_daily_futures_graph", fail_daily_graph)
+    runner = CliRunner()
+
+    result = runner.invoke(
+        app,
+        [
+            "run-simnow",
+            "--runtime-config",
+            str(runtime_path),
+            "--llm-config",
+            str(llm_path),
+            "--ctp-config",
+            str(ctp_path),
+            "--risk-config",
+            str(risk_path),
+            "--instrument-config",
+            str(instrument_path),
+            "--once",
+        ],
+    )
+
+    assert result.exit_code == 1
+    run_dirs = [path for path in (tmp_path / "run").iterdir() if path.is_dir()]
+    assert len(run_dirs) == 1
+    events = list(JsonlEventJournal(run_dirs[0] / "events.jsonl").read_all())
+    runtime_errors = [event for event in events if event.type == EventType.RUNTIME_ERROR]
+    assert runtime_errors[-1].payload["stage"] == "daily_llm"
+    assert "LLM daily failure" in runtime_errors[-1].payload["error"]
+
+
 def test_web_serve_command_exists():
     runner = CliRunner()
 
@@ -207,6 +323,74 @@ def test_web_serve_command_exists():
 
     assert result.exit_code == 0
     assert "host" in result.stdout
+
+
+def test_llm_doctor_command_invokes_configured_model(monkeypatch, tmp_path):
+    config_path = tmp_path / "llm.yml"
+    config_path.write_text(
+        """
+provider: google
+deep_model: gemini-test
+quick_model: gemini-flash-test
+api_key_env: GOOGLE_API_KEY
+base_url: null
+reasoning_effort: high
+""".strip(),
+        encoding="utf-8",
+    )
+
+    class FakeResponse:
+        content = "ok"
+
+    class FakeLlm:
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+
+        def invoke(self, prompt: str):
+            self.prompts.append(prompt)
+            return FakeResponse()
+
+    fake_deep = FakeLlm()
+    fake_quick = FakeLlm()
+    monkeypatch.setattr("autotrading.cli._create_llms", lambda config: (fake_deep, fake_quick))
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["llm-doctor", "--config", str(config_path)])
+
+    assert result.exit_code == 0
+    assert "llm config ok" in result.stdout
+    assert fake_deep.prompts == ["ping"]
+
+
+def test_llm_doctor_reports_model_errors_without_traceback(monkeypatch, tmp_path):
+    config_path = tmp_path / "llm.yml"
+    config_path.write_text(
+        """
+provider: google
+deep_model: gemini-test
+quick_model: gemini-flash-test
+api_key_env: GOOGLE_API_KEY
+base_url: null
+reasoning_effort: high
+""".strip(),
+        encoding="utf-8",
+    )
+
+    class FailingLlm:
+        def invoke(self, prompt: str):
+            raise RuntimeError(("provider diagnostic prefix " * 8) + "API key not valid")
+
+    monkeypatch.setattr("autotrading.cli._create_llms", lambda config: (FailingLlm(), FailingLlm()))
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["llm-doctor", "--config", str(config_path)])
+
+    assert result.exit_code == 1
+    assert "llm config failed" in result.stdout
+    assert "provider: google" in result.stdout
+    assert "deep_model: gemini-test" in result.stdout
+    assert "API key not valid" in result.stdout
+    assert "Traceback" not in result.stdout
 
 
 class FakeCtpAdapter:

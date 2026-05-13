@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from autotrading.broker.ctp import CtpBrokerAdapter
+from autotrading.broker.ctp import CtpBrokerAdapter, OpenCtpMarketGateway
 from autotrading.config import CtpConfig
 from autotrading.domain import MarketTickSnapshot, RuntimeMode
 
@@ -51,3 +51,25 @@ def test_ctp_adapter_delegates_market_data_subscription() -> None:
 
     assert market.subscriptions == ["UR609"]
     assert tick.last_price == Decimal("1909")
+
+
+class FakeMdApi:
+    def __init__(self) -> None:
+        self.subscribed = None
+
+    def SubscribeMarketData(self, instrument_ids, count: int) -> int:
+        self.subscribed = (instrument_ids, count)
+        if instrument_ids != [b"UR609"]:
+            raise TypeError("list must contain strings")
+        return 0
+
+
+def test_open_ctp_market_gateway_encodes_instrument_ids_for_mdapi() -> None:
+    gateway = OpenCtpMarketGateway(make_ctp_config())
+    api = FakeMdApi()
+    gateway._api = api
+    gateway._connected = True
+
+    gateway.subscribe_market_data(["UR609"])
+
+    assert api.subscribed == ([b"UR609"], 1)

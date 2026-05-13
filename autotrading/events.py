@@ -24,6 +24,7 @@ class EventType(StrEnum):
     RISK_APPROVED = "risk_approved"
     RISK_REJECTED = "risk_rejected"
     RISK_COUNTER = "risk_counter"
+    RUNTIME_ERROR = "runtime_error"
     REPORT_WRITTEN = "report_written"
 
 

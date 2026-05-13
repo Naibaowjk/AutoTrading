@@ -168,7 +168,8 @@ class OpenCtpMarketGateway:
         if not self._connected:
             self.connect()
         api = self._require_api()
-        ret = api.SubscribeMarketData(instrument_ids, len(instrument_ids))
+        encoded_ids = [_ctp_bytes(instrument_id) for instrument_id in instrument_ids]
+        ret = api.SubscribeMarketData(encoded_ids, len(encoded_ids))
         if ret != 0:
             raise CtpGatewayError(f"CTP market data subscription rejected locally, ret={ret}")
 
@@ -858,6 +859,10 @@ def _text(value: Any) -> str:
                 continue
         return value.decode(errors="ignore").strip()
     return str(value).strip()
+
+
+def _ctp_bytes(value: str) -> bytes:
+    return _text(value).encode("utf-8")
 
 
 def _rsp_info_has_error(rsp_info: Any) -> bool:
