@@ -188,6 +188,24 @@ product_info: "autotrading"
     assert "9999" in result.stdout
 
 
+def test_run_simnow_command_exists():
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["run-simnow", "--help"])
+
+    assert result.exit_code == 0
+    assert "runtime-config" in result.stdout
+
+
+def test_web_serve_command_exists():
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["web-serve", "--help"])
+
+    assert result.exit_code == 0
+    assert "host" in result.stdout
+
+
 class FakeCtpAdapter:
     def __init__(self, positions: list[PositionSnapshot] | None = None) -> None:
         self.calls: list[str] = []

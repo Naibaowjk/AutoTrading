@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -12,19 +13,37 @@ import typer
 from autotrading.agents.tradingagents_bridge import convert_futures_intent
 from autotrading.broker.ctp import CtpBrokerAdapter
 from autotrading.broker.paper import PaperBrokerAdapter
-from autotrading.config import CtpConfig, load_ctp_config, load_risk_config
-from autotrading.domain import AccountSnapshot, PositionSnapshot, RuntimeMode
+from autotrading.config import (
+    CtpConfig,
+    InstrumentConfig,
+    LlmConfig,
+    RuntimeConfig,
+    load_ctp_config,
+    load_instrument_config,
+    load_llm_config,
+    load_risk_config,
+    load_runtime_config,
+)
+from autotrading.domain import AccountSnapshot, MarketTickSnapshot, PositionSnapshot, RuntimeMode
 from autotrading.events import Event, EventType
 from autotrading.journal import JsonlEventJournal
 from autotrading.logging_utils import configure_daily_file_logger
 from autotrading.reporting import write_analysis_report, write_daily_report
 from autotrading.risk import RiskGateway, RiskLimits
+from autotrading.runtime.orchestrator import RuntimeOrchestrator
+from autotrading.web.app import create_status_app
+from tradingagents.futures.daily_graph import FuturesDailyDecision, run_daily_futures_graph
+from tradingagents.futures.intraday_graph import run_intraday_futures_graph
+from tradingagents.futures.models import FuturesInstrumentProfile, FuturesMarketContext
+from tradingagents.futures.profiles import load_profile
 from tradingagents.futures.urea import (
     FuturesAccountContext,
     FuturesMarketSnapshot,
     UreaFundamentalSnapshot,
+    UreaDailyAnalysisReport,
     build_urea_daily_analysis,
 )
+from tradingagents.llm_clients import create_llm_client
 from tradingagents.futures_schemas import FuturesAction, FuturesOrderIntent
 
 app = typer.Typer(help="AutoTrading CLI")
@@ -191,6 +210,134 @@ def daily_analysis(
     typer.echo(f"daily analysis complete: {run_dir}")
     typer.echo(f"report: {outputs.markdown_path}")
     typer.echo(f"log: {Path(log_dir) / (local_day + '.log')}")
+
+
+@app.command("run-simnow")
+def run_simnow(
+    runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path"),
+    llm_config: Path = typer.Option(Path("config/llm.yml"), help="LLM YAML config path"),
+    ctp_config: Path = typer.Option(Path("config/ctp.yml"), help="CTP YAML config path"),
+    risk_config: Path = typer.Option(Path("config/risk.yml"), help="Risk YAML config path"),
+    instrument_config: Path = typer.Option(
+        Path("config/instruments/urea.yml"),
+        help="Instrument YAML config path",
+    ),
+    once: bool = typer.Option(True, "--once/--loop", help="Run one cycle or keep polling market data"),
+) -> None:
+    runtime = load_runtime_config(runtime_config)
+    instrument = load_instrument_config(instrument_config)
+    ctp = load_ctp_config(ctp_config)
+    llm = load_llm_config(llm_config)
+    limits = _load_risk_limits(risk_config)
+
+    local_day = _today_shanghai()
+    run_id = datetime.now(ZoneInfo(runtime.timezone)).strftime("%Y%m%dT%H%M%S%z")
+    run_dir = Path(runtime.run_dir) / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    logger = configure_daily_file_logger(log_dir=runtime.log_dir, trading_day=local_day)
+    logger.info("run-simnow start run_id=%s instrument=%s once=%s", run_id, instrument.instrument_id, once)
+
+    journal_path = run_dir / "events.jsonl"
+    journal = JsonlEventJournal(journal_path)
+    broker = _make_ctp_adapter(ctp)
+    deep_llm, quick_llm = _create_llms(llm)
+    daily_tick: MarketTickSnapshot | None = None
+
+    def daily_runner(**kwargs: Any) -> FuturesDailyDecision:
+        if daily_tick is None:
+            raise RuntimeError("daily market tick is not initialized")
+        account = kwargs["account"]
+        positions = kwargs.get("positions") or []
+        position = _position_context_for_instrument(positions, instrument.instrument_id)
+        return run_daily_futures_graph(
+            market=_market_context_from_tick(daily_tick, instrument),
+            account=_futures_account_context(account, position),
+            deep_llm=deep_llm,
+            quick_llm=quick_llm,
+        )
+
+    def intraday_runner(**kwargs: Any):
+        tick = kwargs["tick"]
+        trigger = kwargs["trigger"]
+        account = kwargs["account"]
+        positions = kwargs.get("positions") or []
+        position = _position_context_for_instrument(positions, instrument.instrument_id)
+        return run_intraday_futures_graph(
+            market=_market_context_from_tick(tick, instrument),
+            account=_futures_account_context(account, position),
+            trigger_reason=f"{trigger.name}: {trigger.rationale}",
+            quick_llm=quick_llm,
+        )
+
+    orchestrator = RuntimeOrchestrator(
+        broker=broker,
+        daily_runner=daily_runner,
+        intraday_runner=intraday_runner,
+        risk_gateway=RiskGateway(limits),
+        event_journal_path=journal_path,
+    )
+
+    try:
+        broker.connect()
+        orchestrator.state.connected = True
+        account = broker.query_account()
+        positions = broker.query_positions()
+        orchestrator.bootstrap(account=account, positions=positions)
+        journal.append(Event(type=EventType.ACCOUNT, payload=account.model_dump(mode="json")))
+        for position in positions:
+            journal.append(Event(type=EventType.POSITION, payload=position.model_dump(mode="json")))
+
+        broker.subscribe_market_data([instrument.instrument_id])
+        daily_tick = _wait_for_latest_tick(broker, instrument.instrument_id, timeout_seconds=ctp.query_timeout_seconds)
+        daily_decision = orchestrator.run_daily_plan()
+        analysis_outputs = write_analysis_report(
+            report_dir=run_dir / "reports",
+            report=_analysis_report_from_daily_decision(daily_decision),
+            events=list(journal.read_all()),
+            run_id=run_id,
+        )
+        logger.info("analysis report written path=%s", analysis_outputs.markdown_path)
+
+        while True:
+            tick = broker.latest_tick(instrument.instrument_id)
+            order = orchestrator.handle_tick(tick)
+            if order is not None:
+                logger.info("order submitted order_id=%s instrument=%s status=%s", order.order_id, order.instrument_id, order.status)
+            if once:
+                break
+            sleep(runtime.intraday_trigger_interval_seconds)
+    except Exception as exc:
+        orchestrator.state.last_error = str(exc)
+        logger.exception("run-simnow failed")
+        journal.append(Event(type=EventType.CTP_DISCONNECTED, payload={"error": str(exc)}))
+        _write_runtime_daily_report(run_dir, local_day, instrument.instrument_id, ctp.mode.value, run_id, journal)
+        typer.echo(f"run-simnow failed: {exc}")
+        typer.echo(f"run: {run_dir}")
+        typer.echo(f"log: {Path(runtime.log_dir) / (local_day + '.log')}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        try:
+            broker.disconnect()
+        except Exception:
+            logger.exception("broker disconnect failed")
+
+    daily_outputs = _write_runtime_daily_report(run_dir, local_day, instrument.instrument_id, ctp.mode.value, run_id, journal)
+    typer.echo(f"run-simnow complete: {run_dir}")
+    typer.echo(f"daily report: {daily_outputs.markdown_path}")
+    typer.echo(f"log: {Path(runtime.log_dir) / (local_day + '.log')}")
+
+
+@app.command("web-serve")
+def web_serve(
+    host: str = typer.Option("127.0.0.1", help="Web server host"),
+    port: int = typer.Option(8765, help="Web server port"),
+    environment: str = typer.Option("simnow", help="Displayed runtime environment"),
+) -> None:
+    import uvicorn
+
+    from autotrading.runtime.state import RuntimeState
+
+    uvicorn.run(create_status_app(RuntimeState(environment=environment)), host=host, port=port)
 
 
 @app.command("paper-demo")
@@ -434,6 +581,134 @@ def _load_risk_limits(path: Path) -> RiskLimits:
         live_unlocked=config.live_unlocked,
         allowed_instruments=config.allowed_instruments,
     )
+
+
+def _create_llms(config: LlmConfig) -> tuple[Any, Any]:
+    api_key = config.resolve_api_key()
+    kwargs: dict[str, Any] = {"api_key": api_key}
+    if config.reasoning_effort:
+        kwargs["thinking_level"] = config.reasoning_effort
+    deep_client = create_llm_client(
+        provider=config.provider,
+        model=config.deep_model,
+        base_url=config.base_url,
+        **kwargs,
+    )
+    quick_client = create_llm_client(
+        provider=config.provider,
+        model=config.quick_model,
+        base_url=config.base_url,
+        **kwargs,
+    )
+    return deep_client.get_llm(), quick_client.get_llm()
+
+
+def _market_context_from_tick(tick: MarketTickSnapshot, instrument: InstrumentConfig) -> FuturesMarketContext:
+    return FuturesMarketContext(
+        instrument_id=instrument.instrument_id,
+        trading_day=tick.trading_day,
+        last_price=tick.last_price,
+        profile=_instrument_profile(instrument),
+    )
+
+
+def _instrument_profile(instrument: InstrumentConfig) -> FuturesInstrumentProfile:
+    try:
+        return load_profile(instrument.profile)
+    except KeyError:
+        return FuturesInstrumentProfile(
+            name=instrument.profile,
+            exchange_id=instrument.exchange_id,
+            product_id=instrument.product_id,
+            contract_multiplier=instrument.contract_multiplier,
+            price_tick=instrument.price_tick,
+        )
+
+
+def _futures_account_context(account: AccountSnapshot, position: PositionSnapshot) -> FuturesAccountContext:
+    return FuturesAccountContext(
+        equity=account.equity,
+        available=account.available,
+        margin_used=account.margin_used,
+        daily_pnl=account.daily_pnl,
+        long_qty=position.long_qty,
+        short_qty=position.short_qty,
+    )
+
+
+def _wait_for_latest_tick(
+    broker: Any,
+    instrument_id: str,
+    *,
+    timeout_seconds: int,
+) -> MarketTickSnapshot:
+    deadline = monotonic() + timeout_seconds
+    last_error: Exception | None = None
+    while monotonic() < deadline:
+        try:
+            return broker.latest_tick(instrument_id)
+        except Exception as exc:
+            last_error = exc
+            sleep(0.5)
+    raise RuntimeError(f"No market tick received for {instrument_id}: {last_error}")
+
+
+def _analysis_report_from_daily_decision(decision: FuturesDailyDecision) -> UreaDailyAnalysisReport:
+    plan = decision.daily_plan
+    trigger_lines = [f"- {item.name}: `{item.expression}`，{item.rationale}" for item in plan.triggers]
+    markdown = "\n".join(
+        [
+            f"# 期货 LLM 多 Agent 分析报告：{decision.instrument_id}",
+            "",
+            f"- 交易日: {decision.trading_day}",
+            f"- 分析引擎: {decision.analysis_engine}",
+            f"- 方向倾向: {plan.bias}",
+            "",
+            "## 核心论点",
+            "",
+            plan.thesis,
+            "",
+            "## 盘中触发",
+            "",
+            *(trigger_lines or ["- 暂无触发条件"]),
+            "",
+        ]
+    )
+    return UreaDailyAnalysisReport(
+        instrument_id=decision.instrument_id,
+        trading_day=decision.trading_day,
+        daily_decision=decision,
+        markdown=markdown,
+    )
+
+
+def _write_runtime_daily_report(
+    run_dir: Path,
+    trading_day: str,
+    instrument_id: str,
+    mode: str,
+    run_id: str,
+    journal: JsonlEventJournal,
+):
+    events = list(journal.read_all())
+    outputs = write_daily_report(
+        report_dir=run_dir / "reports",
+        trading_day=trading_day,
+        instrument_id=instrument_id,
+        mode=mode,
+        events=events,
+        run_id=run_id,
+    )
+    journal.append(
+        Event(
+            type=EventType.REPORT_WRITTEN,
+            payload={
+                "markdown_path": str(outputs.markdown_path),
+                "json_path": str(outputs.json_path),
+            },
+        )
+    )
+    return outputs
 
 
 if __name__ == "__main__":
