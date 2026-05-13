@@ -1,11 +1,21 @@
 from decimal import Decimal
 from types import SimpleNamespace
 
-import pytest
-
 from autotrading.broker.ctp import CtpBrokerAdapter, _map_ctp_account, _map_ctp_positions
 from autotrading.config import CtpConfig
-from autotrading.domain import AccountSnapshot, PositionSnapshot, RuntimeMode
+from autotrading.domain import (
+    AccountSnapshot,
+    Direction,
+    IntentAction,
+    OffsetFlag,
+    OrderIntent,
+    OrderRecord,
+    OrderStatus,
+    OrderType,
+    PositionSnapshot,
+    RuntimeMode,
+    TradeRecord,
+)
 
 
 def make_ctp_config() -> CtpConfig:
@@ -50,6 +60,8 @@ class FakeGateway:
                 short_avg_price=Decimal("1895"),
             )
         ]
+        self.orders: list[OrderRecord] = []
+        self.trades: list[TradeRecord] = []
 
     def connect(self) -> None:
         self.calls.append("connect")
@@ -64,6 +76,40 @@ class FakeGateway:
     def query_positions(self) -> list[PositionSnapshot]:
         self.calls.append("query_positions")
         return self.positions
+
+    def query_orders(self) -> list[OrderRecord]:
+        self.calls.append("query_orders")
+        return self.orders
+
+    def query_trades(self) -> list[TradeRecord]:
+        self.calls.append("query_trades")
+        return self.trades
+
+    def submit_order(self, intent: OrderIntent) -> OrderRecord:
+        self.calls.append("submit_order")
+        record = OrderRecord(
+            order_id="runtime-order-1",
+            intent_id=intent.intent_id,
+            broker_order_ref="12",
+            instrument_id=intent.instrument_id,
+            action=intent.action,
+            direction=intent.direction,
+            offset=intent.offset,
+            quantity=intent.quantity,
+            order_type=intent.order_type,
+            limit_price=intent.limit_price,
+            status=OrderStatus.SUBMITTED,
+            reason="submitted",
+        )
+        self.orders.append(record)
+        return record
+
+    def cancel_order(self, order_id: str) -> OrderRecord | None:
+        self.calls.append("cancel_order")
+        if not self.orders:
+            return None
+        self.orders[0].status = OrderStatus.CANCELED
+        return self.orders[0]
 
 
 def test_ctp_adapter_delegates_queries_to_gateway():
@@ -80,13 +126,27 @@ def test_ctp_adapter_delegates_queries_to_gateway():
     assert gateway.calls == ["connect", "query_account", "query_positions", "disconnect"]
 
 
-def test_ctp_adapter_order_methods_remain_blocked_until_live_phase():
-    adapter = CtpBrokerAdapter(make_ctp_config(), gateway=FakeGateway())
+def test_ctp_adapter_delegates_order_methods_to_gateway():
+    gateway = FakeGateway()
+    adapter = CtpBrokerAdapter(make_ctp_config(), gateway=gateway)
+    intent = OrderIntent(
+        instrument_id="UR609",
+        action=IntentAction.OPEN_LONG,
+        direction=Direction.LONG,
+        offset=OffsetFlag.OPEN,
+        quantity=1,
+        order_type=OrderType.LIMIT,
+        limit_price=Decimal("1909"),
+        reason="graph approved",
+    )
 
-    with pytest.raises(NotImplementedError, match="order submission"):
-        adapter.submit_order(  # type: ignore[arg-type]
-            object()
-        )
+    order = adapter.submit_order(intent)
+    canceled = adapter.cancel_order(order.order_id)
+
+    assert order.status == OrderStatus.CANCELED
+    assert canceled is not None
+    assert canceled.broker_order_ref == "12"
+    assert gateway.calls == ["submit_order", "cancel_order"]
 
 
 def test_map_ctp_account_to_domain_snapshot():

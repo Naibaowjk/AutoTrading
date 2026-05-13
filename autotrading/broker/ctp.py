@@ -7,13 +7,19 @@ from threading import Event as ThreadingEvent
 from threading import Lock
 from time import monotonic, sleep
 from typing import Any, Callable, Protocol
+from uuid import uuid4
 
 from autotrading.config import CtpConfig
 from autotrading.domain import (
     AccountSnapshot,
+    Direction,
+    IntentAction,
     MarketTickSnapshot,
+    OffsetFlag,
     OrderIntent,
     OrderRecord,
+    OrderStatus,
+    OrderType,
     PositionSnapshot,
     RuntimeMode,
     TradeRecord,
@@ -36,6 +42,14 @@ class CtpGatewayProtocol(Protocol):
     def query_account(self) -> AccountSnapshot: ...
 
     def query_positions(self) -> list[PositionSnapshot]: ...
+
+    def query_orders(self) -> list[OrderRecord]: ...
+
+    def query_trades(self) -> list[TradeRecord]: ...
+
+    def submit_order(self, intent: OrderIntent) -> OrderRecord: ...
+
+    def cancel_order(self, order_id: str) -> OrderRecord | None: ...
 
 
 class CtpMarketGatewayProtocol(Protocol):
@@ -78,21 +92,16 @@ class CtpBrokerAdapter:
         return self._market_gateway.latest_tick(instrument_id)
 
     def query_orders(self) -> list[OrderRecord]:
-        self._not_implemented("order query")
+        return self._gateway.query_orders()
 
     def query_trades(self) -> list[TradeRecord]:
-        self._not_implemented("trade query")
+        return self._gateway.query_trades()
 
     def submit_order(self, intent: OrderIntent) -> OrderRecord:
-        self._not_implemented("order submission")
+        return self._gateway.submit_order(intent)
 
     def cancel_order(self, order_id: str) -> OrderRecord | None:
-        self._not_implemented("order cancellation")
-
-    def _not_implemented(self, operation: str) -> None:
-        raise NotImplementedError(
-            f"CTP {operation} is not implemented yet; current adapter only supports account and position queries"
-        )
+        return self._gateway.cancel_order(order_id)
 
 
 class OpenCtpMarketGateway:
@@ -201,9 +210,15 @@ class OpenCtpTraderGateway:
         self._front_connected = ThreadingEvent()
         self._pending: dict[int, _PendingResponse] = {}
         self._request_id = 0
+        self._order_ref = 0
+        self._front_id: int | None = None
+        self._session_id: int | None = None
         self._connected = False
         self._disconnected_reason: int | None = None
         self._last_query_sent_at = 0.0
+        self._orders: dict[str, OrderRecord] = {}
+        self._order_ids_by_ref: dict[str, str] = {}
+        self._trades: list[TradeRecord] = []
 
     def connect(self) -> None:
         if self._connected:
@@ -283,6 +298,82 @@ class OpenCtpTraderGateway:
         )
         return _map_ctp_positions(rows)
 
+    def query_orders(self) -> list[OrderRecord]:
+        return list(self._orders.values())
+
+    def query_trades(self) -> list[TradeRecord]:
+        return list(self._trades)
+
+    def submit_order(self, intent: OrderIntent) -> OrderRecord:
+        self._require_connected()
+        tdapi = self._require_tdapi()
+        req = tdapi.CThostFtdcInputOrderField()
+        order_ref = self._next_order_ref()
+
+        req.BrokerID = self.config.broker_id
+        req.InvestorID = self.config.investor_id
+        req.InstrumentID = intent.instrument_id
+        req.OrderRef = order_ref
+        req.Direction = _map_direction(tdapi, intent.direction)
+        req.CombOffsetFlag = _map_offset(tdapi, intent.offset)
+        req.OrderPriceType = _map_order_price_type(tdapi, intent.order_type)
+        req.LimitPrice = float(_limit_price_for_order(intent))
+        req.VolumeTotalOriginal = intent.quantity
+        req.TimeCondition = tdapi.THOST_FTDC_TC_GFD
+        req.VolumeCondition = tdapi.THOST_FTDC_VC_AV
+        req.ContingentCondition = tdapi.THOST_FTDC_CC_Immediately
+        req.CombHedgeFlag = tdapi.THOST_FTDC_HF_Speculation
+
+        request_id = self._next_request_id()
+        ret = self._require_api().ReqOrderInsert(req, request_id)
+        if ret != 0:
+            raise CtpGatewayError(f"CTP order insert request was rejected locally, ret={ret}")
+
+        record = OrderRecord(
+            order_id=uuid4().hex,
+            intent_id=intent.intent_id,
+            broker_order_ref=order_ref,
+            front_id=self._front_id,
+            session_id=self._session_id,
+            instrument_id=intent.instrument_id,
+            action=intent.action,
+            direction=intent.direction,
+            offset=intent.offset,
+            quantity=intent.quantity,
+            order_type=intent.order_type,
+            limit_price=intent.limit_price,
+            status=OrderStatus.SUBMITTED,
+            reason=intent.reason,
+        )
+        with self._lock:
+            self._orders[record.order_id] = record
+            self._order_ids_by_ref[order_ref] = record.order_id
+        return record
+
+    def cancel_order(self, order_id: str) -> OrderRecord | None:
+        self._require_connected()
+        order = self._orders.get(order_id)
+        if order is None:
+            return None
+        if not order.broker_order_ref:
+            raise CtpGatewayError(f"Order {order_id} has no CTP order ref and cannot be canceled")
+
+        tdapi = self._require_tdapi()
+        req = tdapi.CThostFtdcInputOrderActionField()
+        req.BrokerID = self.config.broker_id
+        req.InvestorID = self.config.investor_id
+        req.OrderRef = order.broker_order_ref
+        req.FrontID = order.front_id or self._front_id or 0
+        req.SessionID = order.session_id or self._session_id or 0
+        req.InstrumentID = order.instrument_id
+        req.ActionFlag = tdapi.THOST_FTDC_AF_Delete
+
+        request_id = self._next_request_id()
+        ret = self._require_api().ReqOrderAction(req, request_id)
+        if ret != 0:
+            raise CtpGatewayError(f"CTP order cancel request was rejected locally, ret={ret}")
+        return order
+
     def _authenticate(self) -> None:
         tdapi = self._require_tdapi()
         req = tdapi.CThostFtdcReqAuthenticateField()
@@ -314,7 +405,14 @@ class OpenCtpTraderGateway:
             except TypeError:
                 return api.ReqUserLogin(req, request_id)
 
-        self._send_request("login", send)
+        rows = self._send_request("login", send)
+        if rows:
+            login = rows[-1]
+            self._front_id = _integer(getattr(login, "FrontID", 0)) or None
+            self._session_id = _integer(getattr(login, "SessionID", 0)) or None
+            max_order_ref = _text(getattr(login, "MaxOrderRef", ""))
+            if max_order_ref.isdigit():
+                self._order_ref = int(max_order_ref)
 
     def _confirm_settlement(self) -> None:
         tdapi = self._require_tdapi()
@@ -350,12 +448,21 @@ class OpenCtpTraderGateway:
         return self._wait_for_pending(request_id, pending)
 
     def _new_pending(self, name: str) -> tuple[int, _PendingResponse]:
+        request_id = self._next_request_id()
+        pending = _PendingResponse(name=name)
         with self._lock:
-            self._request_id += 1
-            request_id = self._request_id
-            pending = _PendingResponse(name=name)
             self._pending[request_id] = pending
         return request_id, pending
+
+    def _next_request_id(self) -> int:
+        with self._lock:
+            self._request_id += 1
+            return self._request_id
+
+    def _next_order_ref(self) -> str:
+        with self._lock:
+            self._order_ref += 1
+            return str(self._order_ref)
 
     def _remove_pending(self, request_id: int) -> None:
         with self._lock:
@@ -412,6 +519,53 @@ class OpenCtpTraderGateway:
             if is_last or pending.error is not None:
                 pending.event.set()
 
+    def _on_order(self, raw: Any) -> None:
+        order_ref = _text(getattr(raw, "OrderRef", ""))
+        if not order_ref:
+            return
+        with self._lock:
+            order_id = self._order_ids_by_ref.get(order_ref)
+            order = self._orders.get(order_id) if order_id else None
+            if order is None:
+                order = _map_ctp_order(raw)
+                self._orders[order.order_id] = order
+                self._order_ids_by_ref[order_ref] = order.order_id
+            else:
+                order.status = _map_ctp_order_status(_text(getattr(raw, "OrderStatus", "")))
+                order.filled_quantity = _integer(getattr(raw, "VolumeTraded", order.filled_quantity))
+                order.front_id = _integer(getattr(raw, "FrontID", order.front_id or 0)) or order.front_id
+                order.session_id = _integer(getattr(raw, "SessionID", order.session_id or 0)) or order.session_id
+                order.exchange_order_id = _text(getattr(raw, "OrderSysID", "")) or order.exchange_order_id
+                status_msg = _text(getattr(raw, "StatusMsg", ""))
+                if status_msg:
+                    order.reason = status_msg
+
+    def _on_trade(self, raw: Any) -> None:
+        order_ref = _text(getattr(raw, "OrderRef", ""))
+        order_id = self._order_ids_by_ref.get(order_ref, order_ref or uuid4().hex)
+        trade = TradeRecord(
+            trade_id=_text(getattr(raw, "TradeID", "")) or uuid4().hex,
+            order_id=order_id,
+            instrument_id=_text(getattr(raw, "InstrumentID", "")) or _text(getattr(raw, "reserve1", "")),
+            direction=_direction_from_ctp(_text(getattr(raw, "Direction", ""))),
+            offset=_offset_from_ctp(_text(getattr(raw, "OffsetFlag", ""))),
+            quantity=_integer(getattr(raw, "Volume", 0)),
+            price=_decimal(getattr(raw, "Price", 0)),
+        )
+        with self._lock:
+            self._trades.append(trade)
+
+    def _on_order_error(self, raw: Any, rsp_info: Any) -> None:
+        order_ref = _text(getattr(raw, "OrderRef", ""))
+        if not order_ref:
+            return
+        with self._lock:
+            order_id = self._order_ids_by_ref.get(order_ref)
+            order = self._orders.get(order_id) if order_id else None
+            if order is not None:
+                order.status = OrderStatus.REJECTED
+                order.reason = _format_rsp_error("order", rsp_info)
+
     def _require_connected(self) -> None:
         if not self._connected:
             raise CtpGatewayError("CTP gateway is not connected; call connect() first")
@@ -446,6 +600,34 @@ def _map_ctp_account(raw: Any, *, mode: RuntimeMode) -> AccountSnapshot:
         margin_used=_decimal(getattr(raw, "CurrMargin", 0)),
         daily_pnl=_decimal(getattr(raw, "PositionProfit", 0)) + _decimal(getattr(raw, "CloseProfit", 0)),
         mode=mode,
+    )
+
+
+def _map_ctp_order(raw: Any) -> OrderRecord:
+    order_ref = _text(getattr(raw, "OrderRef", ""))
+    direction = _direction_from_ctp(_text(getattr(raw, "Direction", "")))
+    offset = _offset_from_ctp(_text(getattr(raw, "CombOffsetFlag", "")))
+    quantity = max(_integer(getattr(raw, "VolumeTotalOriginal", 0)), 1)
+    order_price_type = _text(getattr(raw, "OrderPriceType", ""))
+    limit_price = _optional_positive_decimal(getattr(raw, "LimitPrice", None))
+    status_msg = _text(getattr(raw, "StatusMsg", ""))
+    return OrderRecord(
+        order_id=uuid4().hex,
+        intent_id="external",
+        broker_order_ref=order_ref or None,
+        front_id=_integer(getattr(raw, "FrontID", 0)) or None,
+        session_id=_integer(getattr(raw, "SessionID", 0)) or None,
+        exchange_order_id=_text(getattr(raw, "OrderSysID", "")) or None,
+        instrument_id=_text(getattr(raw, "InstrumentID", "")) or _text(getattr(raw, "reserve1", "")),
+        action=_action_from_direction_offset(direction, offset),
+        direction=direction,
+        offset=offset,
+        quantity=quantity,
+        filled_quantity=_integer(getattr(raw, "VolumeTraded", 0)),
+        order_type=_order_type_from_ctp(order_price_type),
+        limit_price=limit_price,
+        status=_map_ctp_order_status(_text(getattr(raw, "OrderStatus", ""))),
+        reason=status_msg or "ctp order return",
     )
 
 
@@ -507,6 +689,93 @@ def _average_price(open_cost: Decimal, quantity: int) -> Decimal | None:
     if quantity <= 0 or open_cost == Decimal("0"):
         return None
     return open_cost / Decimal(quantity)
+
+
+def _map_direction(tdapi: Any, direction: Direction) -> str:
+    if Direction(direction) == Direction.LONG:
+        return tdapi.THOST_FTDC_D_Buy
+    if Direction(direction) == Direction.SHORT:
+        return tdapi.THOST_FTDC_D_Sell
+    raise CtpGatewayError(f"CTP order direction cannot be {direction!r}")
+
+
+def _map_offset(tdapi: Any, offset: OffsetFlag) -> str:
+    match OffsetFlag(offset):
+        case OffsetFlag.OPEN:
+            return tdapi.THOST_FTDC_OF_Open
+        case OffsetFlag.CLOSE:
+            return tdapi.THOST_FTDC_OF_Close
+        case OffsetFlag.CLOSE_TODAY:
+            return tdapi.THOST_FTDC_OF_CloseToday
+        case OffsetFlag.CLOSE_YESTERDAY:
+            return tdapi.THOST_FTDC_OF_CloseYesterday
+        case _:
+            raise CtpGatewayError(f"CTP order offset cannot be {offset!r}")
+
+
+def _map_order_price_type(tdapi: Any, order_type: OrderType) -> str:
+    if OrderType(order_type) == OrderType.MARKET:
+        return tdapi.THOST_FTDC_OPT_AnyPrice
+    return tdapi.THOST_FTDC_OPT_LimitPrice
+
+
+def _limit_price_for_order(intent: OrderIntent) -> Decimal:
+    if OrderType(intent.order_type) == OrderType.MARKET:
+        return Decimal("0")
+    if intent.limit_price is None:
+        raise CtpGatewayError("CTP limit order requires limit_price")
+    return intent.limit_price
+
+
+def _direction_from_ctp(value: str) -> Direction:
+    if value == "0":
+        return Direction.LONG
+    if value == "1":
+        return Direction.SHORT
+    return Direction.NONE
+
+
+def _offset_from_ctp(value: str) -> OffsetFlag:
+    offset = value[:1]
+    if offset == "0":
+        return OffsetFlag.OPEN
+    if offset == "1":
+        return OffsetFlag.CLOSE
+    if offset == "3":
+        return OffsetFlag.CLOSE_TODAY
+    if offset == "4":
+        return OffsetFlag.CLOSE_YESTERDAY
+    return OffsetFlag.NONE
+
+
+def _order_type_from_ctp(value: str) -> OrderType:
+    if value == "1":
+        return OrderType.MARKET
+    return OrderType.LIMIT
+
+
+def _action_from_direction_offset(direction: Direction, offset: OffsetFlag) -> IntentAction:
+    if offset == OffsetFlag.OPEN and direction == Direction.LONG:
+        return IntentAction.OPEN_LONG
+    if offset == OffsetFlag.OPEN and direction == Direction.SHORT:
+        return IntentAction.OPEN_SHORT
+    if offset != OffsetFlag.OPEN and direction == Direction.LONG:
+        return IntentAction.CLOSE_SHORT
+    if offset != OffsetFlag.OPEN and direction == Direction.SHORT:
+        return IntentAction.CLOSE_LONG
+    return IntentAction.WAIT
+
+
+def _map_ctp_order_status(value: str) -> OrderStatus:
+    if value == "0":
+        return OrderStatus.FILLED
+    if value in {"1", "2"}:
+        return OrderStatus.PARTIALLY_FILLED
+    if value == "5":
+        return OrderStatus.CANCELED
+    if value in {"3", "4", "a", "b", "c"}:
+        return OrderStatus.ACCEPTED
+    return OrderStatus.SUBMITTED
 
 
 def _decimal(value: Any) -> Decimal:
@@ -650,5 +919,39 @@ def _create_trader_spi(tdapi: Any, gateway: OpenCtpTraderGateway) -> Any:
             bIsLast: bool,
         ) -> None:
             gateway._record_response(nRequestID, pInvestorPosition, pRspInfo, bIsLast)
+
+        def OnRtnOrder(self, pOrder: Any) -> None:
+            if pOrder is not None:
+                gateway._on_order(pOrder)
+
+        def OnRtnTrade(self, pTrade: Any) -> None:
+            if pTrade is not None:
+                gateway._on_trade(pTrade)
+
+        def OnRspOrderInsert(
+            self,
+            pInputOrder: Any,
+            pRspInfo: Any,
+            nRequestID: int,
+            bIsLast: bool,
+        ) -> None:
+            if _rsp_info_has_error(pRspInfo):
+                gateway._on_order_error(pInputOrder, pRspInfo)
+
+        def OnErrRtnOrderInsert(self, pInputOrder: Any, pRspInfo: Any) -> None:
+            gateway._on_order_error(pInputOrder, pRspInfo)
+
+        def OnRspOrderAction(
+            self,
+            pInputOrderAction: Any,
+            pRspInfo: Any,
+            nRequestID: int,
+            bIsLast: bool,
+        ) -> None:
+            if _rsp_info_has_error(pRspInfo):
+                gateway._on_order_error(pInputOrderAction, pRspInfo)
+
+        def OnErrRtnOrderAction(self, pOrderAction: Any, pRspInfo: Any) -> None:
+            gateway._on_order_error(pOrderAction, pRspInfo)
 
     return TraderSpi()
