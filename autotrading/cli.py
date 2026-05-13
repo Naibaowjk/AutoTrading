@@ -160,7 +160,9 @@ def daily_analysis(
         current_long_qty=position_context.long_qty,
         current_short_qty=position_context.short_qty,
         orders_today=0,
+        cancels_today=0,
         mode=account.mode.value,
+        session_is_open=True,
     )
     journal.append(
         Event(
@@ -248,7 +250,9 @@ def paper_demo(
         current_long_qty=0,
         current_short_qty=0,
         orders_today=0,
+        cancels_today=0,
         mode="paper",
+        session_is_open=True,
     )
     journal.append(
         Event(
@@ -421,6 +425,11 @@ def _load_risk_limits(path: Path) -> RiskLimits:
         max_short_qty=config.max_short_qty,
         max_margin_used=config.max_margin_used,
         max_orders_per_day=config.max_orders_per_day,
+        max_cancels_per_day=config.max_cancels_per_day,
+        max_order_quantity=config.max_order_quantity,
+        allow_open_orders=config.allow_open_orders,
+        allow_close_orders=config.allow_close_orders,
+        instrument_price_ticks=config.instrument_price_ticks,
         live_unlocked=config.live_unlocked,
         allowed_instruments=config.allowed_instruments,
     )

@@ -46,6 +46,11 @@ class RiskConfig(BaseModel):
     max_short_qty: int = Field(ge=0)
     max_margin_used: Decimal = Field(ge=Decimal("0"))
     max_orders_per_day: int = Field(ge=0)
+    max_cancels_per_day: int = Field(default=0, ge=0)
+    max_order_quantity: int = Field(default=1, ge=1)
+    allow_open_orders: bool = True
+    allow_close_orders: bool = True
+    instrument_price_ticks: dict[str, Decimal] = Field(default_factory=dict)
     live_unlocked: bool = False
 
 
