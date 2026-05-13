@@ -66,6 +66,10 @@ def write_daily_report(
         "",
         _format_payload(summary.get("reject")),
         "",
+        "## 系统/柜台错误",
+        "",
+        _format_payload(summary.get("runtime_error")),
+        "",
         "## 原始事件",
     ]
     for event in events:
@@ -160,6 +164,11 @@ def _build_summary(events: list[Event]) -> dict[str, Any]:
         or _last_payload(events, EventType.CANCEL_REJECTED)
         or _last_payload(events, EventType.RISK_REJECTED)
     )
+    runtime_error = (
+        _last_payload(events, EventType.CTP_DISCONNECTED)
+        or _last_payload(events, EventType.CTP_RECONNECTED)
+        or _last_payload(events, EventType.CTP_CONNECTED)
+    )
 
     return {
         "action": _value(agent, "action"),
@@ -172,6 +181,7 @@ def _build_summary(events: list[Event]) -> dict[str, Any]:
         "order": order,
         "trade": trade,
         "reject": reject,
+        "runtime_error": runtime_error,
     }
 
 

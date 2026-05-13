@@ -36,6 +36,7 @@ def test_trading_report_mentions_simnow_orders_and_agent_runs(tmp_path):
         Event(type=EventType.AGENT_DECISION, payload={"action": "open_long", "quantity": 1}),
         Event(type=EventType.RISK_REJECTED, payload={"approved": False, "reasons": ["price tick"]}),
         Event(type=EventType.ORDER_REJECTED, payload={"reason": "exchange rejected"}),
+        Event(type=EventType.CTP_DISCONNECTED, payload={"error": "front disconnected"}),
     ]
 
     outputs = write_daily_report(
@@ -52,6 +53,8 @@ def test_trading_report_mentions_simnow_orders_and_agent_runs(tmp_path):
     assert "Agent 决策" in text
     assert "订单与成交" in text
     assert "拒单记录" in text
+    assert "系统/柜台错误" in text
+    assert "front disconnected" in text
 
 
 def test_write_analysis_report_creates_markdown_and_json(tmp_path):
