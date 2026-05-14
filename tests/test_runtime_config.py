@@ -1,7 +1,7 @@
 from decimal import Decimal
 from pathlib import Path
 
-from autotrading.config import load_instrument_config, load_runtime_config
+from autotrading.config import RuntimeConfig, load_instrument_config, load_runtime_config
 
 
 def test_load_runtime_config(tmp_path: Path) -> None:
@@ -26,6 +26,18 @@ def test_load_runtime_config(tmp_path: Path) -> None:
     assert config.timezone == "Asia/Shanghai"
     assert config.web_port == 8765
     assert config.intraday_trigger_interval_seconds == 60
+
+
+def test_runtime_config_has_daemon_persistence_defaults() -> None:
+    config = RuntimeConfig()
+
+    assert config.web_host == "127.0.0.1"
+    assert config.web_port == 8765
+    assert config.database_path == "data/autotrading.db"
+    assert config.pid_dir == "data/daemon"
+    assert config.daemon_log_dir == "logs"
+    assert config.auto_open_web is True
+    assert config.enable_trading_controls is True
 
 
 def test_load_instrument_config_for_urea(tmp_path: Path) -> None:

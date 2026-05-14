@@ -79,6 +79,11 @@ class RuntimeConfig(BaseModel):
     web_port: int = Field(default=8765, ge=1, le=65535)
     log_dir: str = Field(default="logs", min_length=1)
     run_dir: str = Field(default="run/live", min_length=1)
+    database_path: str = Field(default="data/autotrading.db", min_length=1)
+    pid_dir: str = Field(default="data/daemon", min_length=1)
+    daemon_log_dir: str = Field(default="logs", min_length=1)
+    auto_open_web: bool = True
+    enable_trading_controls: bool = True
 
 
 class InstrumentConfig(BaseModel):
