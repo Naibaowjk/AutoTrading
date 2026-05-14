@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import webbrowser
+from dataclasses import dataclass
+from pathlib import Path
+
+from autotrading.config import RuntimeConfig
+from autotrading.store.repository import TradingStore
+
+
+@dataclass
+class DaemonStatus:
+    status: str
+    pid: int | None
+    web_url: str
+    last_error: str | None = None
+
+
+class DaemonManager:
+    def __init__(self, runtime: RuntimeConfig):
+        self.runtime = runtime
+        self.pid_dir = Path(runtime.pid_dir)
+        self.pid_file = self.pid_dir / "autotrading.pid"
+        self.web_url = f"http://{runtime.web_host}:{runtime.web_port}"
+        self.store = TradingStore(runtime.database_path)
+
+    def status(self) -> DaemonStatus:
+        pid = self._read_pid()
+        running = pid is not None and self._pid_running(pid)
+        stored = self.store.get_service_status()
+        return DaemonStatus(
+            status="running" if running else "stopped",
+            pid=pid if running else None,
+            web_url=stored.get("web_url") or self.web_url,
+            last_error=stored.get("last_error"),
+        )
+
+    def start(self, runtime_config_path: Path, *, no_open: bool = False) -> DaemonStatus:
+        current = self.status()
+        if current.status == "running":
+            if not no_open:
+                webbrowser.open(current.web_url)
+            return current
+        self.pid_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "autotrading.cli",
+                "daemon",
+                "foreground",
+                "--runtime-config",
+                str(runtime_config_path),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        if not no_open and self.runtime.auto_open_web:
+            webbrowser.open(self.web_url)
+        return self.status()
+
+    def stop(self) -> DaemonStatus:
+        pid = self._read_pid()
+        if pid is not None and self._pid_running(pid):
+            os.kill(pid, signal.SIGTERM)
+        if self.pid_file.exists():
+            self.pid_file.unlink()
+        self.store.upsert_service_status(
+            service_name="daemon",
+            status="stopped",
+            web_url=self.web_url,
+            pid=None,
+            last_error=None,
+        )
+        return self.status()
+
+    def write_pid(self) -> None:
+        self.pid_dir.mkdir(parents=True, exist_ok=True)
+        self.pid_file.write_text(str(os.getpid()), encoding="utf-8")
+
+    def _read_pid(self) -> int | None:
+        if not self.pid_file.exists():
+            return None
+        text = self.pid_file.read_text(encoding="utf-8").strip()
+        return int(text) if text.isdigit() else None
+
+    def _pid_running(self, pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True

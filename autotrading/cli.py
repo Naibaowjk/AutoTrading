@@ -50,7 +50,9 @@ from tradingagents.futures_schemas import FuturesAction, FuturesOrderIntent
 
 app = typer.Typer(help="AutoTrading CLI")
 ctp_app = typer.Typer(help="CTP configuration and adapter commands")
+daemon_app = typer.Typer(help="Background daemon commands")
 app.add_typer(ctp_app, name="ctp")
+app.add_typer(daemon_app, name="daemon")
 
 
 class DemoAction(StrEnum):
@@ -124,6 +126,41 @@ def ctp_account(config: Path = typer.Option(..., "--config", help="CTP YAML conf
 def ctp_positions(config: Path = typer.Option(..., "--config", help="CTP YAML config path")) -> None:
     positions = _run_ctp_query(config, lambda adapter: adapter.query_positions())
     _print_position_snapshots(positions)
+
+
+@daemon_app.command("status")
+def daemon_status(runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path")) -> None:
+    runtime = load_runtime_config(runtime_config)
+    from autotrading.runtime.daemon_manager import DaemonManager
+
+    status = DaemonManager(runtime).status()
+    typer.echo(f"status: {status.status}")
+    typer.echo(f"pid: {status.pid or '-'}")
+    typer.echo(f"web: {status.web_url}")
+    if status.last_error:
+        typer.echo(f"last_error: {status.last_error}")
+
+
+@daemon_app.command("start")
+def daemon_start(
+    runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path"),
+    no_open: bool = typer.Option(False, "--no-open", help="Do not open browser"),
+) -> None:
+    runtime = load_runtime_config(runtime_config)
+    from autotrading.runtime.daemon_manager import DaemonManager
+
+    status = DaemonManager(runtime).start(runtime_config, no_open=no_open)
+    typer.echo(f"status: {status.status}")
+    typer.echo(f"web: {status.web_url}")
+
+
+@daemon_app.command("stop")
+def daemon_stop(runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path")) -> None:
+    runtime = load_runtime_config(runtime_config)
+    from autotrading.runtime.daemon_manager import DaemonManager
+
+    status = DaemonManager(runtime).stop()
+    typer.echo(f"status: {status.status}")
 
 
 @app.command("daily-analysis")
