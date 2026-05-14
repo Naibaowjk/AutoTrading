@@ -11,6 +11,7 @@ from autotrading.domain import (
     AccountSnapshot,
     IntentAction,
     MarketTickSnapshot,
+    OrderIntent,
     OrderRecord,
     PositionSnapshot,
 )
@@ -40,6 +41,7 @@ class RuntimeOrchestrator:
         self.store = store
         self.orders_today = 0
         self.cancels_today = 0
+        self.auto_trading_enabled = True
 
     def bootstrap(
         self,
@@ -101,12 +103,19 @@ class RuntimeOrchestrator:
             )
             return None
 
+        if not self.auto_trading_enabled:
+            return None
+
         runtime_intent = convert_execution_decision(decision, source="intraday_graph")
+        return self.submit_intent(runtime_intent)
+
+    def submit_intent(self, runtime_intent: OrderIntent) -> OrderRecord | None:
+        account = self._require_account()
         risk = self.risk_gateway.evaluate(
             runtime_intent,
             account=account,
-            current_long_qty=self._position_for(tick.instrument_id).long_qty,
-            current_short_qty=self._position_for(tick.instrument_id).short_qty,
+            current_long_qty=self._position_for(runtime_intent.instrument_id).long_qty,
+            current_short_qty=self._position_for(runtime_intent.instrument_id).short_qty,
             orders_today=self.orders_today,
             cancels_today=self.cancels_today,
             mode=account.mode.value,
@@ -124,8 +133,19 @@ class RuntimeOrchestrator:
         record = self.broker.submit_order(runtime_intent)
         self.orders_today += 1
         self._append_event(Event(type=EventType.ORDER, payload=record.model_dump(mode="json")))
+        if self.store is not None:
+            self.store.upsert_order(record.model_dump(mode="json"))
         self.drain_broker_runtime_events()
         return record
+
+    def cancel_order(self, order_id: str) -> OrderRecord | None:
+        order = self.broker.cancel_order(order_id)
+        if order is not None:
+            self.cancels_today += 1
+            self._append_event(Event(type=EventType.ORDER, payload=order.model_dump(mode="json")))
+            if self.store is not None:
+                self.store.upsert_order(order.model_dump(mode="json"))
+        return order
 
     def _append_event(self, event: Event) -> None:
         self.journal.append(event)
