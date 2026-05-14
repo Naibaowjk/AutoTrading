@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from html import escape
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
@@ -8,12 +9,33 @@ from fastapi.responses import HTMLResponse
 from autotrading.runtime.state import RuntimeState
 
 
-def create_status_app(state: RuntimeState) -> FastAPI:
+def create_status_app(state: RuntimeState, store: Any | None = None, control: Any | None = None) -> FastAPI:
     app = FastAPI(title="AutoTrading SimNow Status")
 
     @app.get("/healthz")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/status")
+    def api_status() -> dict[str, Any]:
+        stored = store.get_service_status() if store is not None else {"status": "memory"}
+        orchestrator = getattr(control, "orchestrator", None)
+        return {
+            "environment": state.environment,
+            "connected": state.connected,
+            "auto_trading_enabled": getattr(orchestrator, "auto_trading_enabled", True),
+            "service": stored,
+            "last_error": state.last_error,
+        }
+
+    @app.get("/api/account/latest")
+    def api_latest_account() -> dict[str, Any]:
+        account = store.latest_account() if store is not None else state.account
+        return account.model_dump(mode="json") if account is not None else {}
+
+    @app.get("/api/orders/open")
+    def api_open_orders() -> list[dict[str, Any]]:
+        return store.list_open_orders() if store is not None else []
 
     @app.get("/", response_class=HTMLResponse)
     def homepage() -> str:

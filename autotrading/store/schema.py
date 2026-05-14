@@ -144,7 +144,7 @@ SCHEMA_STATEMENTS = [
 def connect_database(path: str | Path) -> sqlite3.Connection:
     database_path = Path(path)
     database_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(database_path)
+    connection = sqlite3.connect(database_path, check_same_thread=False)
     connection.row_factory = sqlite3.Row
     initialize_schema(connection)
     return connection
