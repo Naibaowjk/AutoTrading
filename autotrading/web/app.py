@@ -37,6 +37,40 @@ def create_status_app(state: RuntimeState, store: Any | None = None, control: An
     def api_open_orders() -> list[dict[str, Any]]:
         return store.list_open_orders() if store is not None else []
 
+    @app.post("/api/trading/pause")
+    def api_pause() -> dict[str, Any]:
+        if control is None:
+            return {"accepted": False, "message": "trading control unavailable"}
+        if store is not None:
+            store.create_operator_command("pause", {})
+        return control.pause().model_dump(mode="json")
+
+    @app.post("/api/trading/resume")
+    def api_resume() -> dict[str, Any]:
+        if control is None:
+            return {"accepted": False, "message": "trading control unavailable"}
+        if store is not None:
+            store.create_operator_command("resume", {})
+        return control.resume().model_dump(mode="json")
+
+    @app.post("/api/orders/manual")
+    def api_manual_order(payload: dict[str, Any]) -> dict[str, Any]:
+        if control is None:
+            return {"accepted": False, "message": "trading control unavailable"}
+        if store is not None:
+            store.create_operator_command("manual_order", payload)
+        from autotrading.runtime.control import ManualOrderRequest
+
+        return control.submit_manual_order(ManualOrderRequest.model_validate(payload)).model_dump(mode="json")
+
+    @app.post("/api/orders/{order_id}/cancel")
+    def api_cancel_order(order_id: str) -> dict[str, Any]:
+        if control is None:
+            return {"accepted": False, "message": "trading control unavailable"}
+        if store is not None:
+            store.create_operator_command("cancel_order", {"order_id": order_id})
+        return control.cancel_order(order_id).model_dump(mode="json")
+
     @app.get("/", response_class=HTMLResponse)
     def homepage() -> str:
         account = state.account
