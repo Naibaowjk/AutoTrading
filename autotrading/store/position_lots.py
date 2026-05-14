@@ -43,6 +43,8 @@ class PositionLotBook:
 
     def apply_trade(self, trade: TradeRecord) -> None:
         if trade.offset == OffsetFlag.OPEN:
+            if trade.direction not in {Direction.LONG, Direction.SHORT}:
+                raise ValueError(f"unsupported open direction: {trade.direction}")
             self._lots.append(
                 _Lot(
                     lot_id=trade.trade_id,
@@ -54,6 +56,9 @@ class PositionLotBook:
                 )
             )
             return
+
+        if trade.offset not in {OffsetFlag.CLOSE, OffsetFlag.CLOSE_TODAY, OffsetFlag.CLOSE_YESTERDAY}:
+            raise ValueError(f"unsupported offset for position lot: {trade.offset}")
 
         self._close_quantity(trade)
 
@@ -102,7 +107,9 @@ class PositionLotBook:
     def _pnl(self, lot: _Lot, last_price: Decimal) -> Decimal:
         if lot.direction == Direction.LONG:
             return (last_price - lot.open_price) * self.contract_multiplier * Decimal(lot.quantity)
-        return (lot.open_price - last_price) * self.contract_multiplier * Decimal(lot.quantity)
+        if lot.direction == Direction.SHORT:
+            return (lot.open_price - last_price) * self.contract_multiplier * Decimal(lot.quantity)
+        raise ValueError(f"unsupported lot direction: {lot.direction}")
 
     def _close_quantity(self, trade: TradeRecord) -> None:
         closed_lot_direction = self._closed_lot_direction(trade)

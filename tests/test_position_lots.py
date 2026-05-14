@@ -226,3 +226,59 @@ def test_unmatched_close_quantity_raises_value_error_without_mutating_lots() -> 
 
     [remaining] = book.mark_to_market("UR609", Decimal("1900"), opened_at + timedelta(minutes=2))
     assert remaining.quantity == 1
+
+
+def test_none_offset_raises_value_error_without_mutating_lots() -> None:
+    opened_at = datetime(2026, 5, 15, 9, 30, tzinfo=timezone.utc)
+    book = PositionLotBook(contract_multiplier=20)
+    book.apply_trade(
+        TradeRecord(
+            trade_id="trade-open",
+            order_id="order-open",
+            instrument_id="UR609",
+            direction=Direction.SHORT,
+            offset=OffsetFlag.OPEN,
+            quantity=1,
+            price=Decimal("1900"),
+            traded_at=opened_at,
+        )
+    )
+
+    with pytest.raises(ValueError, match="unsupported offset"):
+        book.apply_trade(
+            TradeRecord(
+                trade_id="trade-none",
+                order_id="order-none",
+                instrument_id="UR609",
+                direction=Direction.LONG,
+                offset=OffsetFlag.NONE,
+                quantity=1,
+                price=Decimal("1899"),
+                traded_at=opened_at + timedelta(minutes=1),
+            )
+        )
+
+    [remaining] = book.mark_to_market("UR609", Decimal("1899"), opened_at + timedelta(minutes=2))
+    assert remaining.quantity == 1
+    assert remaining.direction == Direction.SHORT
+
+
+def test_open_with_none_direction_raises_value_error() -> None:
+    opened_at = datetime(2026, 5, 15, 9, 30, tzinfo=timezone.utc)
+    book = PositionLotBook(contract_multiplier=20)
+
+    with pytest.raises(ValueError, match="open direction"):
+        book.apply_trade(
+            TradeRecord(
+                trade_id="trade-open",
+                order_id="order-open",
+                instrument_id="UR609",
+                direction=Direction.NONE,
+                offset=OffsetFlag.OPEN,
+                quantity=1,
+                price=Decimal("1900"),
+                traded_at=opened_at,
+            )
+        )
+
+    assert book.mark_to_market("UR609", Decimal("1900"), opened_at + timedelta(minutes=1)) == []
