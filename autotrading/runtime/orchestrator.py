@@ -29,6 +29,7 @@ class RuntimeOrchestrator:
         intraday_runner: Callable[..., Any],
         risk_gateway: Any,
         event_journal_path: str | Path,
+        store: Any | None = None,
     ):
         self.broker = broker
         self.daily_runner = daily_runner
@@ -36,6 +37,7 @@ class RuntimeOrchestrator:
         self.risk_gateway = risk_gateway
         self.state = RuntimeState(environment="simnow")
         self.journal = JsonlEventJournal(event_journal_path)
+        self.store = store
         self.orders_today = 0
         self.cancels_today = 0
 
@@ -47,6 +49,8 @@ class RuntimeOrchestrator:
     ) -> None:
         self.state.set_account(account)
         self.state.set_positions(positions or [])
+        if self.store is not None:
+            self.store.save_account_snapshot(account)
 
     def run_daily_plan(self) -> Any:
         decision = self.daily_runner(
@@ -54,7 +58,7 @@ class RuntimeOrchestrator:
             positions=list(self.state.positions.values()),
         )
         self.state.latest_daily_plan = decision.daily_plan
-        self.journal.append(Event(type=EventType.AGENT_DECISION, payload=_payload(decision)))
+        self._append_event(Event(type=EventType.AGENT_DECISION, payload=_payload(decision)))
         return decision
 
     def drain_broker_runtime_events(self) -> list[Event]:
@@ -63,12 +67,12 @@ class RuntimeOrchestrator:
             return []
         events = list(drain())
         for event in events:
-            self.journal.append(event)
+            self._append_event(event)
         return events
 
     def handle_tick(self, tick: MarketTickSnapshot) -> OrderRecord | None:
         self.state.set_tick(tick)
-        self.journal.append(Event(type=EventType.MARKET_TICK, payload=tick.model_dump(mode="json")))
+        self._append_event(Event(type=EventType.MARKET_TICK, payload=tick.model_dump(mode="json")))
 
         if self.state.latest_daily_plan is None:
             return None
@@ -86,10 +90,10 @@ class RuntimeOrchestrator:
             daily_plan=self.state.latest_daily_plan,
         )
         self.state.latest_decision = decision
-        self.journal.append(Event(type=EventType.AGENT_DECISION, payload=_payload(decision)))
+        self._append_event(Event(type=EventType.AGENT_DECISION, payload=_payload(decision)))
 
         if not decision.risk_review.approved_for_execution:
-            self.journal.append(
+            self._append_event(
                 Event(
                     type=EventType.RISK_REJECTED,
                     payload={"reasons": decision.risk_review.concerns},
@@ -108,7 +112,7 @@ class RuntimeOrchestrator:
             mode=account.mode.value,
             session_is_open=True,
         )
-        self.journal.append(
+        self._append_event(
             Event(
                 type=EventType.RISK_APPROVED if risk.approved else EventType.RISK_REJECTED,
                 payload=risk.model_dump(mode="json"),
@@ -119,9 +123,14 @@ class RuntimeOrchestrator:
 
         record = self.broker.submit_order(runtime_intent)
         self.orders_today += 1
-        self.journal.append(Event(type=EventType.ORDER, payload=record.model_dump(mode="json")))
+        self._append_event(Event(type=EventType.ORDER, payload=record.model_dump(mode="json")))
         self.drain_broker_runtime_events()
         return record
+
+    def _append_event(self, event: Event) -> None:
+        self.journal.append(event)
+        if self.store is not None:
+            self.store.append_event(event)
 
     def _require_account(self) -> AccountSnapshot:
         if self.state.account is None:

@@ -16,6 +16,7 @@ from autotrading.events import Event, EventType
 from autotrading.journal import JsonlEventJournal
 from autotrading.risk import RiskDecision
 from autotrading.runtime.orchestrator import RuntimeOrchestrator
+from autotrading.store.repository import TradingStore
 from tradingagents.futures.daily_graph import FuturesDailyDecision
 from tradingagents.futures_schemas import (
     FuturesAction,
@@ -185,3 +186,28 @@ def test_orchestrator_skips_unsupported_trigger_expressions(tmp_path) -> None:
     )
 
     assert record is None
+
+
+def test_orchestrator_persists_events_and_account_to_store(tmp_path) -> None:
+    store = TradingStore(tmp_path / "autotrading.db")
+    orchestrator = RuntimeOrchestrator(
+        broker=FakeBroker(),
+        daily_runner=fake_daily_runner,
+        intraday_runner=fake_intraday_runner,
+        risk_gateway=FakeRiskGateway(),
+        event_journal_path=tmp_path / "events.jsonl",
+        store=store,
+    )
+    account = AccountSnapshot(
+        trading_day="20260515",
+        equity=Decimal("100000"),
+        available=Decimal("90000"),
+        margin_used=Decimal("10000"),
+        mode=RuntimeMode.CTP_SIM,
+    )
+
+    orchestrator.bootstrap(account=account, positions=[])
+    orchestrator.run_daily_plan()
+
+    assert store.latest_account() is not None
+    assert [event.type for event in store.list_events(limit=3)] == [EventType.AGENT_DECISION]

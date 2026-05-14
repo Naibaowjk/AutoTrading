@@ -24,6 +24,9 @@ class EventType(StrEnum):
     RISK_APPROVED = "risk_approved"
     RISK_REJECTED = "risk_rejected"
     RISK_COUNTER = "risk_counter"
+    OPERATOR_COMMAND = "operator_command"
+    DAEMON_STARTED = "daemon_started"
+    DAEMON_STOPPED = "daemon_stopped"
     RUNTIME_ERROR = "runtime_error"
     REPORT_WRITTEN = "report_written"
 
