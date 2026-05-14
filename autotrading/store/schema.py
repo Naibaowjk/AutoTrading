@@ -111,6 +111,33 @@ SCHEMA_STATEMENTS = [
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS position_lots (
+        lot_id TEXT PRIMARY KEY,
+        instrument_id TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        quantity INTEGER NOT NULL,
+        open_price TEXT NOT NULL,
+        open_time TEXT NOT NULL,
+        source_trade_id TEXT NOT NULL,
+        status TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS lot_metrics (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        lot_id TEXT NOT NULL,
+        instrument_id TEXT NOT NULL,
+        last_price TEXT NOT NULL,
+        unrealized_pnl TEXT NOT NULL,
+        holding_seconds INTEGER NOT NULL,
+        profit_seconds INTEGER NOT NULL,
+        longest_profit_seconds INTEGER NOT NULL,
+        max_unrealized_pnl TEXT NOT NULL,
+        drawdown_from_max TEXT NOT NULL,
+        marked_at TEXT NOT NULL
+    )
+    """,
 ]
 
 
