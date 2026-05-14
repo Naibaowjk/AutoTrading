@@ -73,51 +73,184 @@ def create_status_app(state: RuntimeState, store: Any | None = None, control: An
 
     @app.get("/", response_class=HTMLResponse)
     def homepage() -> str:
-        account = state.account
-        latest_error = state.last_error or ""
-        account_line = "未加载账户"
-        if account is not None:
-            account_line = f"权益 {account.equity}，可用 {account.available}，保证金 {account.margin_used}"
-        ticks = "".join(
-            f"<tr><td>{escape(instrument)}</td><td>{tick.last_price}</td><td>{escape(tick.update_time)}</td></tr>"
-            for instrument, tick in sorted(state.market_ticks.items())
-        )
-        if not ticks:
-            ticks = "<tr><td colspan='3'>暂无行情</td></tr>"
+        environment = "SimNow" if state.environment.lower() in {"simnow", "ctp_sim"} else state.environment
 
         return f"""
 <!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8">
-    <title>AutoTrading SimNow 状态</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AutoTrading {escape(environment)} 实时交易</title>
     <style>
-      body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 32px; color: #1f2933; }}
-      main {{ max-width: 980px; margin: 0 auto; }}
-      h1 {{ font-size: 28px; margin-bottom: 8px; }}
-      section {{ border-top: 1px solid #d8dee9; padding: 18px 0; }}
+      :root {{
+        --up-color: #d92d20;
+        --down-color: #079455;
+        --warning-color: #dc6803;
+        --muted-color: #667085;
+        --border: #d0d5dd;
+        --bg: #f8fafc;
+        --panel: #ffffff;
+        --text: #101828;
+      }}
+      * {{ box-sizing: border-box; }}
+      body {{
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }}
+      header {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 16px 22px;
+        border-bottom: 1px solid var(--border);
+        background: var(--panel);
+      }}
+      h1 {{ margin: 0; font-size: 20px; font-weight: 700; }}
+      nav {{
+        display: flex;
+        gap: 14px;
+        padding: 10px 22px;
+        border-bottom: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--muted-color);
+        overflow-x: auto;
+        white-space: nowrap;
+      }}
+      main {{
+        display: grid;
+        grid-template-columns: minmax(0, 1.5fr) minmax(320px, 0.9fr);
+        gap: 14px;
+        padding: 14px;
+      }}
+      section {{
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        min-width: 0;
+      }}
+      h2 {{ margin: 0 0 12px; font-size: 16px; }}
+      .grid {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }}
+      .metric {{ border: 1px solid var(--border); border-radius: 8px; padding: 10px; min-height: 72px; }}
+      .label {{ color: var(--muted-color); font-size: 12px; }}
+      .value {{ margin-top: 6px; font-size: 18px; font-weight: 700; }}
+      .up {{ color: var(--up-color); }}
+      .down {{ color: var(--down-color); }}
+      .warn {{ color: var(--warning-color); }}
       table {{ width: 100%; border-collapse: collapse; }}
-      th, td {{ text-align: left; border-bottom: 1px solid #e5e9f0; padding: 8px; }}
-      .error {{ color: #b42318; }}
+      th, td {{ text-align: left; border-bottom: 1px solid #eaecf0; padding: 9px 6px; font-size: 13px; }}
+      .span-2 {{ grid-column: span 2; }}
+      .stack {{ display: grid; gap: 14px; }}
+      @media (max-width: 900px) {{
+        main {{ grid-template-columns: 1fr; }}
+        .grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+        .span-2 {{ grid-column: span 1; }}
+      }}
     </style>
   </head>
   <body>
+    <header>
+      <h1>AutoTrading {escape(environment)} 实时交易</h1>
+      <div id="service-status" class="label">连接中</div>
+    </header>
+    <nav>实时交易 | 账户持仓 | 委托成交 | PnL日历 | Agent决策 | 复盘报告 | 运行日志 | 配置风控</nav>
     <main>
-      <h1>AutoTrading SimNow 状态</h1>
-      <section>
-        <p>环境: {escape(state.environment)}</p>
-        <p>连接: {"已连接" if state.connected else "未连接"}</p>
-        <p>账户: {escape(account_line)}</p>
-        <p class="error">{escape(latest_error)}</p>
-      </section>
-      <section>
-        <h2>最新行情</h2>
-        <table>
-          <thead><tr><th>合约</th><th>最新价</th><th>时间</th></tr></thead>
-          <tbody>{ticks}</tbody>
-        </table>
-      </section>
+      <div class="stack">
+        <section id="live-market">
+          <h2>实时交易</h2>
+          <div class="grid">
+            <div class="metric"><div class="label">最新价</div><div id="last-price" class="value">-</div></div>
+            <div class="metric"><div class="label">涨跌</div><div id="price-change" class="value">-</div></div>
+            <div class="metric"><div class="label">自动交易</div><div id="auto-trading" class="value">-</div></div>
+            <div class="metric"><div class="label">更新时间</div><div id="updated-at" class="value">-</div></div>
+          </div>
+        </section>
+        <section id="positions">
+          <h2>当前持仓</h2>
+          <table>
+            <thead><tr><th>合约</th><th>方向</th><th>手数</th><th>开仓价</th><th>浮盈浮亏</th><th>持仓时长</th><th>盈利持续</th></tr></thead>
+            <tbody id="position-rows"><tr><td colspan="7">暂无持仓</td></tr></tbody>
+          </table>
+        </section>
+        <section id="orders">
+          <h2>当前委托</h2>
+          <table>
+            <thead><tr><th>时间</th><th>合约</th><th>方向</th><th>开平</th><th>价格</th><th>手数</th><th>状态</th></tr></thead>
+            <tbody id="order-rows"><tr><td colspan="7">暂无委托</td></tr></tbody>
+          </table>
+        </section>
+      </div>
+      <div class="stack">
+        <section id="account">
+          <h2>账户持仓</h2>
+          <div class="grid">
+            <div class="metric span-2"><div class="label">动态权益</div><div id="equity" class="value">-</div></div>
+            <div class="metric span-2"><div class="label">可用资金</div><div id="available" class="value">-</div></div>
+            <div class="metric span-2"><div class="label">保证金</div><div id="margin" class="value">-</div></div>
+            <div class="metric span-2"><div class="label">当日盈亏</div><div id="daily-pnl" class="value">-</div></div>
+          </div>
+        </section>
+        <section id="pnl-calendar">
+          <h2>PnL日历</h2>
+          <div id="pnl-calendar-body" class="label">暂无数据</div>
+        </section>
+        <section id="agent">
+          <h2>Agent决策</h2>
+          <div id="agent-body" class="label">等待决策</div>
+        </section>
+        <section id="trades">
+          <h2>成交记录</h2>
+          <div id="trades-body" class="label">暂无成交</div>
+        </section>
+      </div>
     </main>
+    <script>
+      const text = (id, value) => {{ document.getElementById(id).textContent = value ?? "-"; }};
+      async function loadJson(url) {{
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(url);
+        return await response.json();
+      }}
+      function colorPnl(id, raw) {{
+        const node = document.getElementById(id);
+        node.textContent = raw ?? "-";
+        node.classList.remove("up", "down");
+        const value = Number(raw);
+        if (Number.isFinite(value) && value > 0) node.classList.add("up");
+        if (Number.isFinite(value) && value < 0) node.classList.add("down");
+      }}
+      async function refresh() {{
+        try {{
+          const status = await loadJson("/api/status");
+          text("service-status", `${{status.environment}} | ${{status.service.status}}`);
+          text("auto-trading", status.auto_trading_enabled ? "运行中" : "暂停");
+        }} catch (error) {{
+          text("service-status", "数据暂不可用");
+        }}
+        try {{
+          const account = await loadJson("/api/account/latest");
+          text("equity", account.equity);
+          text("available", account.available);
+          text("margin", account.margin_used);
+          colorPnl("daily-pnl", account.daily_pnl);
+        }} catch (error) {{
+          text("equity", "数据暂不可用");
+        }}
+        try {{
+          const orders = await loadJson("/api/orders/open");
+          const rows = orders.map(order => `<tr><td>${{order.created_at || "-"}}</td><td>${{order.instrument_id}}</td><td>${{order.direction}}</td><td>${{order.offset}}</td><td>${{order.limit_price || "-"}}</td><td>${{order.quantity}}</td><td>${{order.status}}</td></tr>`);
+          document.getElementById("order-rows").innerHTML = rows.length ? rows.join("") : "<tr><td colspan='7'>暂无委托</td></tr>";
+        }} catch (error) {{
+          document.getElementById("order-rows").innerHTML = "<tr><td colspan='7'>数据暂不可用</td></tr>";
+        }}
+      }}
+      refresh();
+      setInterval(refresh, 3000);
+    </script>
   </body>
 </html>
 """
