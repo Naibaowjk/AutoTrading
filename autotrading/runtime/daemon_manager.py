@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,7 @@ class DaemonManager:
         self.pid_file = self.pid_dir / "autotrading.pid"
         self.web_url = f"http://{runtime.web_host}:{runtime.web_port}"
         self.store = TradingStore(runtime.database_path)
+        self.startup_wait_seconds = 5.0
 
     def status(self) -> DaemonStatus:
         pid = self._read_pid()
@@ -46,6 +48,13 @@ class DaemonManager:
                 webbrowser.open(current.web_url)
             return current
         self.pid_dir.mkdir(parents=True, exist_ok=True)
+        self.store.upsert_service_status(
+            service_name="daemon",
+            status="starting",
+            web_url=self.web_url,
+            pid=None,
+            last_error=None,
+        )
         log_dir = Path(self.runtime.daemon_log_dir)
         log_dir.mkdir(parents=True, exist_ok=True)
         stdout = (log_dir / "daemon.out.log").open("ab")
@@ -70,7 +79,7 @@ class DaemonManager:
             stderr.close()
         if not no_open and self.runtime.auto_open_web:
             webbrowser.open(self.web_url)
-        return self.status()
+        return self._wait_for_startup()
 
     def stop(self) -> DaemonStatus:
         pid = self._read_pid()
@@ -130,3 +139,22 @@ class DaemonManager:
         except OSError:
             return False
         return True
+
+    def _wait_for_startup(self) -> DaemonStatus:
+        deadline = time.monotonic() + self.startup_wait_seconds
+        while time.monotonic() < deadline:
+            status = self.status()
+            if status.status == "running":
+                return status
+            time.sleep(0.1)
+        status = self.status()
+        if status.status == "stopped":
+            stored = self.store.get_service_status()
+            if stored.get("status") == "starting":
+                return DaemonStatus(
+                    status="starting",
+                    pid=None,
+                    web_url=stored.get("web_url") or self.web_url,
+                    last_error=stored.get("last_error"),
+                )
+        return status

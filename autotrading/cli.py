@@ -235,7 +235,23 @@ def daemon_foreground(runtime_config: Path = typer.Option(Path("config/runtime.y
         llm_factory=lambda: _create_llms(llm),
     )
     daemon.initialize()
-    daemon.connect_broker(instrument=instrument)
+    try:
+        daemon.connect_broker(instrument=instrument)
+    except Exception as exc:
+        daemon.state.last_error = str(exc)
+        daemon.store.upsert_service_status(
+            service_name="daemon",
+            status="initializing",
+            web_url=daemon.paths.web_url,
+            pid=None,
+            last_error=str(exc),
+        )
+        daemon.store.append_event(
+            Event(
+                type=EventType.RUNTIME_ERROR,
+                payload={"stage": "daemon_connect_broker", "error": str(exc)},
+            )
+        )
     daemon.run_forever()
 
 
