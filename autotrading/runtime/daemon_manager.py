@@ -46,20 +46,28 @@ class DaemonManager:
                 webbrowser.open(current.web_url)
             return current
         self.pid_dir.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "autotrading.cli",
-                "daemon",
-                "foreground",
-                "--runtime-config",
-                str(runtime_config_path),
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        log_dir = Path(self.runtime.daemon_log_dir)
+        log_dir.mkdir(parents=True, exist_ok=True)
+        stdout = (log_dir / "daemon.out.log").open("ab")
+        stderr = (log_dir / "daemon.err.log").open("ab")
+        try:
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "autotrading.cli",
+                    "daemon",
+                    "foreground",
+                    "--runtime-config",
+                    str(runtime_config_path),
+                ],
+                stdout=stdout,
+                stderr=stderr,
+                start_new_session=True,
+            )
+        finally:
+            stdout.close()
+            stderr.close()
         if not no_open and self.runtime.auto_open_web:
             webbrowser.open(self.web_url)
         return self.status()
@@ -82,6 +90,33 @@ class DaemonManager:
     def write_pid(self) -> None:
         self.pid_dir.mkdir(parents=True, exist_ok=True)
         self.pid_file.write_text(str(os.getpid()), encoding="utf-8")
+
+    def open_web(self) -> None:
+        webbrowser.open(self.status().web_url)
+
+    def render_launchd_plist(self, *, runtime_config_path: Path) -> str:
+        log_dir = Path(self.runtime.daemon_log_dir)
+        return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.autotrading.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{sys.executable}</string>
+    <string>-m</string>
+    <string>autotrading.cli</string>
+    <string>daemon</string>
+    <string>foreground</string>
+    <string>--runtime-config</string>
+    <string>{runtime_config_path}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>{log_dir / "daemon.out.log"}</string>
+  <key>StandardErrorPath</key><string>{log_dir / "daemon.err.log"}</string>
+</dict>
+</plist>
+"""
 
     def _read_pid(self) -> int | None:
         if not self.pid_file.exists():

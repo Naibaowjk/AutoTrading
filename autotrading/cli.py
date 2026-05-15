@@ -163,6 +163,61 @@ def daemon_stop(runtime_config: Path = typer.Option(Path("config/runtime.yml"), 
     typer.echo(f"status: {status.status}")
 
 
+@daemon_app.command("restart")
+def daemon_restart(
+    runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path"),
+    no_open: bool = typer.Option(False, "--no-open", help="Do not open browser"),
+) -> None:
+    runtime = load_runtime_config(runtime_config)
+    from autotrading.runtime.daemon_manager import DaemonManager
+
+    manager = DaemonManager(runtime)
+    manager.stop()
+    status = manager.start(runtime_config, no_open=no_open)
+    typer.echo(f"status: {status.status}")
+    typer.echo(f"web: {status.web_url}")
+
+
+@daemon_app.command("open")
+def daemon_open(runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path")) -> None:
+    runtime = load_runtime_config(runtime_config)
+    from autotrading.runtime.daemon_manager import DaemonManager
+
+    manager = DaemonManager(runtime)
+    manager.open_web()
+    typer.echo(f"web: {manager.status().web_url}")
+
+
+@daemon_app.command("logs")
+def daemon_logs(runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path")) -> None:
+    runtime = load_runtime_config(runtime_config)
+    log_path = Path(runtime.daemon_log_dir) / "daemon.out.log"
+    typer.echo(f"log: {log_path}")
+    if log_path.exists():
+        typer.echo(log_path.read_text(encoding="utf-8")[-4000:])
+
+
+@daemon_app.command("install")
+def daemon_install(runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path")) -> None:
+    runtime = load_runtime_config(runtime_config)
+    from autotrading.runtime.daemon_manager import DaemonManager
+
+    manager = DaemonManager(runtime)
+    plist_dir = Path.home() / "Library" / "LaunchAgents"
+    plist_dir.mkdir(parents=True, exist_ok=True)
+    plist_path = plist_dir / "com.autotrading.daemon.plist"
+    plist_path.write_text(manager.render_launchd_plist(runtime_config_path=runtime_config), encoding="utf-8")
+    typer.echo(f"installed: {plist_path}")
+
+
+@daemon_app.command("uninstall")
+def daemon_uninstall() -> None:
+    plist_path = Path.home() / "Library" / "LaunchAgents" / "com.autotrading.daemon.plist"
+    if plist_path.exists():
+        plist_path.unlink()
+    typer.echo(f"removed: {plist_path}")
+
+
 @daemon_app.command("foreground")
 def daemon_foreground(runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path")) -> None:
     runtime = load_runtime_config(runtime_config)
