@@ -154,6 +154,69 @@ def write_analysis_report(
     return ReportOutputs(markdown_path=markdown_path, json_path=json_path)
 
 
+def write_daily_review(
+    *,
+    store: Any,
+    report_dir: str | Path,
+    trading_day: str,
+    instrument_id: str,
+    run_id: str | None = None,
+) -> ReportOutputs:
+    report_path = Path(report_dir)
+    report_path.mkdir(parents=True, exist_ok=True)
+    stem = f"{trading_day}-{instrument_id}-review"
+    markdown_path = report_path / f"{stem}.md"
+    json_path = report_path / f"{stem}.json"
+
+    account = store.latest_account()
+    open_orders = store.list_open_orders()
+    account_payload = account.model_dump(mode="json") if account is not None else None
+    lines = [
+        f"# 每日复盘：{instrument_id}",
+        "",
+        f"- 交易日: {trading_day}",
+        f"- Run ID: {run_id or 'unknown'}",
+        "",
+        "## 账户和PnL",
+        "",
+        _format_payload(account_payload),
+        "",
+        "## 当前委托",
+        "",
+        _format_payload(open_orders),
+        "",
+        "## Agent和风控",
+        "",
+        "详见事件日志和分析报告。",
+    ]
+    markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    json_path.write_text(
+        json.dumps(
+            {
+                "trading_day": trading_day,
+                "instrument_id": instrument_id,
+                "run_id": run_id,
+                "account": account_payload,
+                "open_orders": open_orders,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    if hasattr(store, "record_report"):
+        store.record_report(
+            trading_day=trading_day,
+            instrument_id=instrument_id,
+            report_type="review",
+            markdown_path=markdown_path,
+            json_path=json_path,
+            run_id=run_id,
+        )
+    return ReportOutputs(markdown_path=markdown_path, json_path=json_path)
+
+
 def _build_summary(events: list[Event]) -> dict[str, Any]:
     agent = _last_payload(events, EventType.AGENT_DECISION)
     risk = _last_payload(events, EventType.RISK_APPROVED) or _last_payload(events, EventType.RISK_REJECTED)

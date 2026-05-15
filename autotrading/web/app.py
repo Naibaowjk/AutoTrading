@@ -37,6 +37,10 @@ def create_status_app(state: RuntimeState, store: Any | None = None, control: An
     def api_open_orders() -> list[dict[str, Any]]:
         return store.list_open_orders() if store is not None else []
 
+    @app.get("/api/reports")
+    def api_reports() -> list[dict[str, Any]]:
+        return store.list_reports() if store is not None else []
+
     @app.post("/api/trading/pause")
     def api_pause() -> dict[str, Any]:
         if control is None:

@@ -297,6 +297,49 @@ class TradingStore:
             )
         return command_id
 
+    def record_report(
+        self,
+        *,
+        trading_day: str,
+        instrument_id: str,
+        report_type: str,
+        markdown_path: str | Path,
+        json_path: str | Path | None = None,
+        run_id: str | None = None,
+    ) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO reports (
+                    trading_day,
+                    instrument_id,
+                    report_type,
+                    markdown_path,
+                    json_path,
+                    run_id
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    trading_day,
+                    instrument_id,
+                    report_type,
+                    str(markdown_path),
+                    str(json_path) if json_path is not None else None,
+                    run_id,
+                ),
+            )
+
+    def list_reports(self) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            """
+            SELECT *
+            FROM reports
+            ORDER BY created_at DESC, id DESC
+            LIMIT 100
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
