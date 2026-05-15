@@ -163,6 +163,18 @@ def daemon_stop(runtime_config: Path = typer.Option(Path("config/runtime.yml"), 
     typer.echo(f"status: {status.status}")
 
 
+@daemon_app.command("foreground")
+def daemon_foreground(runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path")) -> None:
+    runtime = load_runtime_config(runtime_config)
+    from autotrading.runtime.daemon import DaemonApp
+    from autotrading.runtime.daemon_manager import DaemonManager
+
+    manager = DaemonManager(runtime)
+    manager.write_pid()
+    daemon = DaemonApp(runtime=runtime, broker_factory=lambda: None, llm_factory=lambda: (None, None))
+    daemon.run_forever()
+
+
 @app.command("daily-analysis")
 def daily_analysis(
     output_dir: Path = typer.Option(Path("run/daily-analysis"), help="Output directory"),

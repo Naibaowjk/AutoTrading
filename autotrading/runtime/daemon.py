@@ -55,6 +55,40 @@ class DaemonApp:
             )
         )
 
+    def run_once_for_test(self) -> None:
+        self.initialize()
+        self.store.upsert_service_status(
+            service_name="daemon",
+            status="running",
+            web_url=self.paths.web_url,
+            pid=None,
+            last_error=None,
+        )
+
+    def run_forever(self) -> None:
+        import signal
+        import time
+
+        running = True
+
+        def request_stop(signum: int, frame: Any) -> None:
+            nonlocal running
+            running = False
+
+        signal.signal(signal.SIGTERM, request_stop)
+        signal.signal(signal.SIGINT, request_stop)
+        self.initialize()
+        self.store.upsert_service_status(
+            service_name="daemon",
+            status="running",
+            web_url=self.paths.web_url,
+            pid=None,
+            last_error=None,
+        )
+        while running:
+            time.sleep(1)
+        self.stop()
+
     def stop(self) -> None:
         self.store.upsert_service_status(
             service_name="daemon",
