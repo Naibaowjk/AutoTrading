@@ -184,6 +184,18 @@ def daemon_foreground(runtime_config: Path = typer.Option(Path("config/runtime.y
     daemon.run_forever()
 
 
+@daemon_app.command("ingest-history")
+def daemon_ingest_history(
+    runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path"),
+) -> None:
+    runtime = load_runtime_config(runtime_config)
+    from autotrading.store.ingest import ingest_run_history
+    from autotrading.store.repository import TradingStore
+
+    count = ingest_run_history(root=runtime.run_dir, store=TradingStore(runtime.database_path))
+    typer.echo(f"ingested events: {count}")
+
+
 @app.command("daily-analysis")
 def daily_analysis(
     output_dir: Path = typer.Option(Path("run/daily-analysis"), help="Output directory"),
