@@ -36,10 +36,13 @@ class DaemonApp:
         self.llm_factory = llm_factory
         self.store = TradingStore(runtime.database_path)
         self.broker: Any | None = None
+        self.orchestrator: Any | None = None
+        self.instrument_id: str | None = None
         self.state = RuntimeState(environment="ctp_sim")
         self._initialized = False
         self._web_server: Any | None = None
         self._web_thread: threading.Thread | None = None
+        self._last_trading_cycle_at = 0.0
         self.paths = DaemonRuntimePaths(
             run_id="daemon",
             run_dir=Path(runtime.run_dir),
@@ -82,6 +85,18 @@ class DaemonApp:
         broker.subscribe_market_data([instrument.instrument_id])
         self.broker = broker
 
+    def attach_trading_loop(self, *, orchestrator: Any, instrument_id: str) -> None:
+        self.orchestrator = orchestrator
+        self.instrument_id = instrument_id
+
+    def run_trading_cycle_once(self) -> Any | None:
+        if self.orchestrator is None or self.broker is None or self.instrument_id is None:
+            return None
+        tick = self.broker.latest_tick(self.instrument_id)
+        order = self.orchestrator.handle_tick(tick)
+        self.orchestrator.drain_broker_runtime_events()
+        return order
+
     def start_web_server(self) -> None:
         if self._web_server is not None:
             return
@@ -107,6 +122,7 @@ class DaemonApp:
     def run_forever(self) -> None:
         import signal
         import time
+        from time import monotonic
 
         running = True
 
@@ -121,6 +137,29 @@ class DaemonApp:
         self._mark_running()
         try:
             while running:
+                now = monotonic()
+                if (
+                    self.orchestrator is not None
+                    and now - self._last_trading_cycle_at >= self.runtime.intraday_trigger_interval_seconds
+                ):
+                    self._last_trading_cycle_at = now
+                    try:
+                        self.run_trading_cycle_once()
+                    except Exception as exc:
+                        self.state.last_error = str(exc)
+                        self.store.upsert_service_status(
+                            service_name="daemon",
+                            status="running",
+                            web_url=self.paths.web_url,
+                            pid=None,
+                            last_error=str(exc),
+                        )
+                        self.store.append_event(
+                            Event(
+                                type=EventType.RUNTIME_ERROR,
+                                payload={"stage": "daemon_trading_cycle", "error": str(exc)},
+                            )
+                        )
                 time.sleep(1)
         finally:
             self.stop()

@@ -224,6 +224,7 @@ def daemon_foreground(runtime_config: Path = typer.Option(Path("config/runtime.y
     ctp = load_ctp_config(Path("config/ctp.yml"))
     llm = load_llm_config(Path("config/llm.yml"))
     instrument = load_instrument_config(Path("config/instruments/urea.yml"))
+    risk_config = Path("config/risk.yml")
     from autotrading.runtime.daemon import DaemonApp
     from autotrading.runtime.daemon_manager import DaemonManager
 
@@ -235,8 +236,15 @@ def daemon_foreground(runtime_config: Path = typer.Option(Path("config/runtime.y
         llm_factory=lambda: _create_llms(llm),
     )
     daemon.initialize()
+    daemon.start_web_server()
     try:
         daemon.connect_broker(instrument=instrument)
+        _attach_daemon_simnow_loop(
+            daemon=daemon,
+            instrument=instrument,
+            ctp=ctp,
+            risk_config=risk_config,
+        )
     except Exception as exc:
         daemon.state.last_error = str(exc)
         daemon.store.upsert_service_status(
@@ -657,6 +665,97 @@ def paper_demo(
 
 def _make_ctp_adapter(config: CtpConfig) -> CtpBrokerAdapter:
     return CtpBrokerAdapter(config)
+
+
+def _attach_daemon_simnow_loop(
+    *,
+    daemon: Any,
+    instrument: InstrumentConfig,
+    ctp: CtpConfig,
+    risk_config: Path,
+) -> None:
+    broker = daemon.broker
+    if broker is None:
+        raise RuntimeError("daemon broker is not connected")
+    deep_llm, quick_llm = daemon.llm_factory()
+    daily_tick: MarketTickSnapshot | None = None
+
+    def daily_runner(**kwargs: Any) -> FuturesDailyDecision:
+        if daily_tick is None:
+            raise RuntimeError("daily market tick is not initialized")
+        account = kwargs["account"]
+        positions = kwargs.get("positions") or []
+        position = _position_context_for_instrument(positions, instrument.instrument_id)
+        return run_daily_futures_graph(
+            market=_market_context_from_tick(daily_tick, instrument),
+            account=_futures_account_context(account, position),
+            deep_llm=deep_llm,
+            quick_llm=quick_llm,
+        )
+
+    def intraday_runner(**kwargs: Any):
+        tick = kwargs["tick"]
+        trigger = kwargs["trigger"]
+        account = kwargs["account"]
+        positions = kwargs.get("positions") or []
+        position = _position_context_for_instrument(positions, instrument.instrument_id)
+        return run_intraday_futures_graph(
+            market=_market_context_from_tick(tick, instrument),
+            account=_futures_account_context(account, position),
+            trigger_reason=f"{trigger.name}: {trigger.rationale}",
+            quick_llm=quick_llm,
+        )
+
+    orchestrator = RuntimeOrchestrator(
+        broker=broker,
+        daily_runner=daily_runner,
+        intraday_runner=intraday_runner,
+        risk_gateway=RiskGateway(_load_risk_limits(risk_config)),
+        event_journal_path=daemon.paths.journal_path,
+        store=daemon.store,
+    )
+    orchestrator.state = daemon.state
+    account = daemon.state.account
+    if account is None:
+        raise RuntimeError("daemon account snapshot is not initialized")
+    orchestrator.bootstrap(account=account, positions=list(daemon.state.positions.values()))
+    orchestrator.state.connected = True
+    orchestrator.drain_broker_runtime_events()
+
+    daily_tick = _wait_for_latest_tick(
+        broker,
+        instrument.instrument_id,
+        timeout_seconds=ctp.query_timeout_seconds,
+    )
+    cached_daily_decision = _load_cached_daily_decision(
+        daemon.runtime.run_dir,
+        daily_tick.trading_day,
+        instrument.instrument_id,
+    )
+    if cached_daily_decision is not None:
+        orchestrator.state.latest_daily_plan = cached_daily_decision.daily_plan
+        event = Event(type=EventType.AGENT_DECISION, payload=cached_daily_decision.model_dump(mode="json"))
+        orchestrator.journal.append(event)
+        daemon.store.append_event(event)
+        daily_decision = cached_daily_decision
+    else:
+        daily_decision = orchestrator.run_daily_plan()
+
+    analysis_outputs = write_analysis_report(
+        report_dir=daemon.paths.report_dir,
+        report=_analysis_report_from_daily_decision(daily_decision),
+        events=list(orchestrator.journal.read_all()),
+        run_id=daemon.paths.run_id,
+    )
+    daemon.store.record_report(
+        trading_day=daily_decision.trading_day,
+        instrument_id=instrument.instrument_id,
+        report_type="analysis",
+        markdown_path=analysis_outputs.markdown_path,
+        json_path=analysis_outputs.json_path,
+        run_id=daemon.paths.run_id,
+    )
+    daemon.attach_trading_loop(orchestrator=orchestrator, instrument_id=instrument.instrument_id)
 
 
 def _run_ctp_query(config_path: Path, query: Any) -> Any:

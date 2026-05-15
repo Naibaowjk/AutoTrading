@@ -1,7 +1,9 @@
 from types import SimpleNamespace
+from decimal import Decimal
 
 import autotrading.runtime.daemon as daemon_module
 from autotrading.config import RuntimeConfig
+from autotrading.domain import MarketTickSnapshot
 from autotrading.runtime.daemon import DaemonApp
 
 
@@ -57,3 +59,36 @@ def test_daemon_app_starts_embedded_web_server(monkeypatch, tmp_path) -> None:
     assert app._web_thread is not None
     app._web_thread.join(timeout=1)
     assert started == [("127.0.0.1", 8765)]
+
+
+def test_daemon_app_runs_attached_trading_cycle(tmp_path) -> None:
+    class FakeBroker:
+        def latest_tick(self, instrument_id: str) -> MarketTickSnapshot:
+            return MarketTickSnapshot(
+                instrument_id=instrument_id,
+                trading_day="20260515",
+                update_time="09:31:00",
+                last_price=Decimal("1909"),
+            )
+
+    class FakeOrchestrator:
+        def __init__(self) -> None:
+            self.handled: list[MarketTickSnapshot] = []
+            self.drained = False
+
+        def handle_tick(self, tick: MarketTickSnapshot) -> None:
+            self.handled.append(tick)
+
+        def drain_broker_runtime_events(self) -> None:
+            self.drained = True
+
+    runtime = RuntimeConfig(database_path=str(tmp_path / "autotrading.db"), run_dir=str(tmp_path / "run"))
+    app = DaemonApp(runtime=runtime, broker_factory=lambda: None, llm_factory=lambda: (None, None))
+    app.broker = FakeBroker()
+    orchestrator = FakeOrchestrator()
+    app.attach_trading_loop(orchestrator=orchestrator, instrument_id="UR609")
+
+    app.run_trading_cycle_once()
+
+    assert [tick.last_price for tick in orchestrator.handled] == [Decimal("1909")]
+    assert orchestrator.drained is True
