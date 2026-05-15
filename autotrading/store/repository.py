@@ -99,6 +99,31 @@ class TradingStore:
             mode=RuntimeMode(row["mode"]),
         )
 
+    def save_position_snapshot(self, position: Any) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO position_snapshots (
+                    instrument_id,
+                    long_qty,
+                    short_qty,
+                    long_available,
+                    short_available,
+                    long_avg_price,
+                    short_avg_price
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    position.instrument_id,
+                    position.long_qty,
+                    position.short_qty,
+                    position.long_available,
+                    position.short_available,
+                    str(position.long_avg_price) if position.long_avg_price is not None else None,
+                    str(position.short_avg_price) if position.short_avg_price is not None else None,
+                ),
+            )
+
     def upsert_service_status(
         self,
         service_name: str,

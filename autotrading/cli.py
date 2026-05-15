@@ -166,12 +166,21 @@ def daemon_stop(runtime_config: Path = typer.Option(Path("config/runtime.yml"), 
 @daemon_app.command("foreground")
 def daemon_foreground(runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path")) -> None:
     runtime = load_runtime_config(runtime_config)
+    ctp = load_ctp_config(Path("config/ctp.yml"))
+    llm = load_llm_config(Path("config/llm.yml"))
+    instrument = load_instrument_config(Path("config/instruments/urea.yml"))
     from autotrading.runtime.daemon import DaemonApp
     from autotrading.runtime.daemon_manager import DaemonManager
 
     manager = DaemonManager(runtime)
     manager.write_pid()
-    daemon = DaemonApp(runtime=runtime, broker_factory=lambda: None, llm_factory=lambda: (None, None))
+    daemon = DaemonApp(
+        runtime=runtime,
+        broker_factory=lambda: _make_ctp_adapter(ctp),
+        llm_factory=lambda: _create_llms(llm),
+    )
+    daemon.initialize()
+    daemon.connect_broker(instrument=instrument)
     daemon.run_forever()
 
 

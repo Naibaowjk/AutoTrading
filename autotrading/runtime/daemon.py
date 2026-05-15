@@ -30,6 +30,7 @@ class DaemonApp:
         self.broker_factory = broker_factory
         self.llm_factory = llm_factory
         self.store = TradingStore(runtime.database_path)
+        self.broker: Any | None = None
         self.paths = DaemonRuntimePaths(
             run_id="daemon",
             run_dir=Path(runtime.run_dir),
@@ -54,6 +55,17 @@ class DaemonApp:
                 payload={"status": "initializing", "web_url": self.paths.web_url},
             )
         )
+
+    def connect_broker(self, *, instrument: Any) -> None:
+        broker = self.broker_factory()
+        broker.connect()
+        account = broker.query_account()
+        positions = broker.query_positions()
+        self.store.save_account_snapshot(account)
+        for position in positions:
+            self.store.save_position_snapshot(position)
+        broker.subscribe_market_data([instrument.instrument_id])
+        self.broker = broker
 
     def run_once_for_test(self) -> None:
         self.initialize()
