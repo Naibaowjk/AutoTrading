@@ -25,14 +25,16 @@ Agent 可以生成交易意图，但不能绕过风控直接下单。
 - CTP TraderApi：登录、查询资金、查询持仓、发单、撤单、订单回报、成交回报映射。
 - CTP MdApi：行情连接、订阅、最新 tick 缓存。
 - 风控：合约白名单、最大日亏、最大持仓、保证金、报单次数、撤单次数、单笔手数、价格 tick、开/平仓开关。
-- 本地网页：`web-serve` 提供状态页和 `/healthz`。
-- 运行产物：`logs/` 每日日志，`run/` 每次运行的事件、日报、分析报告。
+- 常驻后台：`daemon start/status/stop/restart/open/logs` 管理 SimNow 服务和网页。
+- 本地网页：默认 `http://127.0.0.1:8765/`，提供实时交易看板、账户、持仓、委托、报告入口和 `/healthz`。
+- 持久化：SQLite 保存服务状态、账户、持仓、委托、成交、事件、报告索引和操作命令。
+- 运行产物：`logs/` 每日日志，`run/` 每次运行的事件、日报、分析报告、复盘报告。
 
 当前真实 SimNow 联调结果：
 
 - 本地代码链路、测试和网页都已跑通。
-- 当前 `config/ctp.yml` 连接 SimNow 时，CTP 在登录前断开：`reason=4097`。
-- 系统会把该错误写入日志和日报，不会静默失败。
+- `ctp snapshot` 已用于验证 SimNow 登录、资金、持仓查询链路。
+- 系统会把 CTP/LLM/风控错误写入日志、SQLite 事件表和日报，不会静默失败。
 
 ## 目录结构
 
@@ -117,6 +119,11 @@ web_host: "127.0.0.1"
 web_port: 8765
 log_dir: "logs"
 run_dir: "run/live"
+database_path: "data/autotrading.db"
+pid_dir: "data/daemon"
+daemon_log_dir: "logs"
+auto_open_web: true
+enable_trading_controls: true
 ```
 
 ### 品种配置
@@ -197,14 +204,94 @@ SimNow 常见前置：
 - AppID/AuthCode 是否被当前 SimNow 环境接受。
 - 当前时间是否在该环境可登录窗口内。
 
-## 运行 SimNow 自动交易闭环
+## 常驻后台交易服务
+
+推荐日常使用这个入口。它会自动加载：
+
+```text
+config/runtime.yml
+config/ctp.yml
+config/llm.yml
+config/instruments/urea.yml
+```
+
+启动：
+
+```bash
+./scripts/autotrading daemon start
+```
+
+查看状态：
+
+```bash
+./scripts/autotrading daemon status
+```
+
+打开网页：
+
+```bash
+./scripts/autotrading daemon open
+```
+
+停止：
+
+```bash
+./scripts/autotrading daemon stop
+```
+
+重启：
+
+```bash
+./scripts/autotrading daemon restart
+```
+
+查看后台日志：
+
+```bash
+./scripts/autotrading daemon logs
+```
+
+前台排错：
+
+```bash
+./scripts/autotrading daemon foreground
+```
+
+网页默认地址是：
+
+```text
+http://127.0.0.1:8765/
+```
+
+主屏是实时交易看板，会显示实时价格、当前委托、当前持仓、浮盈浮亏、持仓时长、盈利持续时长、最大浮盈和最大回撤。颜色按国内习惯：涨红跌绿。
+
+第一阶段只面向 SimNow。SimNow 中允许真实报单、撤单和接收委托成交回报；真实柜台切换必须等程序化交易报备完成后再改配置。
+
+历史导入：
+
+```bash
+./scripts/autotrading daemon ingest-history
+```
+
+这个命令会把旧的 `run/live/*/events.jsonl` 导入 `data/autotrading.db`，让网页和报告接口可以查询之前的运行事件。
+
+macOS 开机自启 plist：
+
+```bash
+./scripts/autotrading daemon install
+./scripts/autotrading daemon uninstall
+```
+
+`daemon install` 只写入 `~/Library/LaunchAgents/com.autotrading.daemon.plist`，是否用 `launchctl` 加载可以等 SimNow 链路稳定后再手动执行。
+
+## 单次 SimNow 自动交易闭环
 
 第一次接入 SimNow 时，不要直接跑完整闭环。推荐按下面顺序：
 
 ```text
 ctp doctor
   -> ctp snapshot
-  -> web-serve
+  -> daemon foreground
   -> run-simnow --once
 ```
 
@@ -231,12 +318,12 @@ ctp doctor
 
 它只查询，不会下单。只有这一步成功后，再进入完整自动交易闭环。
 
-### 第三步：启动网页状态页
+### 第三步：启动常驻网页和服务
 
-另开一个终端运行：
+推荐：
 
 ```bash
-./scripts/autotrading web-serve --host 127.0.0.1 --port 8765
+./scripts/autotrading daemon start
 ```
 
 浏览器打开：
@@ -245,7 +332,13 @@ ctp doctor
 http://127.0.0.1:8765/
 ```
 
-### 第四步：运行完整闭环
+如果要在当前终端看完整错误栈，用：
+
+```bash
+./scripts/autotrading daemon foreground
+```
+
+### 第四步：运行单次闭环排错
 
 单次运行：
 
@@ -293,7 +386,9 @@ run/live/<run-id>/reports/<trading-day>-UR609-analysis.json
 
 ## 本地网页状态页
 
-启动：
+`web-serve` 仍保留为纯网页调试入口，不负责连接 SimNow，也不执行交易。日常交易请使用 `daemon start`。
+
+启动纯网页：
 
 ```bash
 ./scripts/autotrading web-serve --host 127.0.0.1 --port 8765
