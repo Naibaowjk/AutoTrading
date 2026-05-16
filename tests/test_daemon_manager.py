@@ -35,3 +35,25 @@ def test_start_reports_starting_while_child_process_boots(monkeypatch, tmp_path)
     status = manager.start(tmp_path / "runtime.yml", no_open=True)
 
     assert status.status == "starting"
+
+
+def test_wait_for_startup_requires_web_health(monkeypatch, tmp_path) -> None:
+    runtime = RuntimeConfig(
+        database_path=str(tmp_path / "db.sqlite"),
+        pid_dir=str(tmp_path / "daemon"),
+        daemon_log_dir=str(tmp_path / "logs"),
+    )
+    manager = DaemonManager(runtime)
+    manager.startup_wait_seconds = 0
+    manager.store.upsert_service_status(
+        service_name="daemon",
+        status="running",
+        web_url=manager.web_url,
+        pid=None,
+        last_error=None,
+    )
+    monkeypatch.setattr(manager, "_web_responding", lambda: False)
+
+    status = manager._wait_for_startup()
+
+    assert status.status == "starting"

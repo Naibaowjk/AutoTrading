@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.request
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,6 +86,7 @@ class DaemonManager:
         pid = self._read_pid()
         if pid is not None and self._pid_running(pid):
             os.kill(pid, signal.SIGTERM)
+            self._wait_for_process_exit(pid)
         if self.pid_file.exists():
             self.pid_file.unlink()
         self.store.upsert_service_status(
@@ -144,17 +146,31 @@ class DaemonManager:
         deadline = time.monotonic() + self.startup_wait_seconds
         while time.monotonic() < deadline:
             status = self.status()
-            if status.status == "running":
+            if status.status == "running" and self._web_responding():
                 return status
             time.sleep(0.1)
         status = self.status()
-        if status.status == "stopped":
+        if status.status != "running" or not self._web_responding():
             stored = self.store.get_service_status()
-            if stored.get("status") == "starting":
+            if stored.get("status") in {"starting", "running"}:
                 return DaemonStatus(
                     status="starting",
-                    pid=None,
+                    pid=status.pid,
                     web_url=stored.get("web_url") or self.web_url,
                     last_error=stored.get("last_error"),
                 )
         return status
+
+    def _wait_for_process_exit(self, pid: int) -> None:
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if not self._pid_running(pid):
+                return
+            time.sleep(0.1)
+
+    def _web_responding(self) -> bool:
+        try:
+            with urllib.request.urlopen(f"{self.web_url}/healthz", timeout=0.5) as response:
+                return response.status == 200
+        except Exception:
+            return False
