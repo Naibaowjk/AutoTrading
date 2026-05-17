@@ -91,21 +91,23 @@ cp config/instruments/urea.example.yml config/instruments/urea.yml
 `config/llm.yml` 示例：
 
 ```yaml
-provider: google
-deep_model: gemini-2.5-pro
-quick_model: gemini-2.5-flash
-api_key_env: GOOGLE_API_KEY
-base_url: null
-reasoning_effort: high
+provider: deepseek
+deep_model: deepseek-v4-pro
+quick_model: deepseek-v4-flash
+api_key_env: DEEPSEEK_API_KEY
+base_url: "https://api.deepseek.com"
+reasoning_effort: null
+timeout_seconds: 120
+max_retries: 1
 ```
 
-API key 推荐放在仓库根目录的 `api_key` 文件，或自己导出环境变量：
+API key 推荐放在仓库根目录的 `.env.local` 文件，或自己导出环境变量：
 
 ```bash
-printf '%s' '你的 Google/Gemini API Key' > api_key
+printf 'DEEPSEEK_API_KEY=%s\n' '你的 DeepSeek API Key' >> .env.local
 ```
 
-`api_key` 已 gitignore。`./scripts/autotrading` 会在 `GOOGLE_API_KEY` 未设置时自动从 `api_key` 读取。
+`.env.local` 已 gitignore。`./scripts/autotrading` 会自动读取 `.env.local`。
 
 ### Runtime 配置
 
@@ -291,6 +293,7 @@ macOS 开机自启 plist：
 ```text
 ctp doctor
   -> ctp snapshot
+  -> agent-smoke
   -> daemon foreground
   -> run-simnow --once
 ```
@@ -318,7 +321,32 @@ ctp doctor
 
 它只查询，不会下单。只有这一步成功后，再进入完整自动交易闭环。
 
-### 第三步：启动常驻网页和服务
+### 第三步：离线测试多 Agent 模型端
+
+这个命令不连接 CTP，只用本地价格和账户假设调用 DeepSeek 多 Agent，适合在 SimNow 不开放或网络不稳定时调试 Agent：
+
+```bash
+./scripts/autotrading agent-smoke \
+  --llm-config config/llm.yml \
+  --instrument-config config/instruments/urea.yml \
+  --trading-day 2026-05-17 \
+  --price 1909
+```
+
+它会执行：
+
+```text
+产业基本面 Agent
+  -> 技术价量 Agent
+  -> 账户风控 Agent
+  -> 执行计划 Agent
+  -> 综合决策 Agent
+  -> FuturesDailyPlan
+```
+
+报告会写到 `run/agent-smoke/<run-id>/reports/`。
+
+### 第四步：启动常驻网页和服务
 
 推荐：
 
@@ -338,7 +366,7 @@ http://127.0.0.1:8765/
 ./scripts/autotrading daemon foreground
 ```
 
-### 第四步：运行单次闭环排错
+### 第五步：运行单次闭环排错
 
 单次运行：
 
@@ -364,7 +392,7 @@ http://127.0.0.1:8765/
 3. 连接 CTP TraderApi。
 4. 查询账户和持仓。
 5. 连接 MdApi 并订阅合约行情。
-6. 调用 TradingAgents 每日图生成交易计划。
+6. 调用 TradingAgents 期货多 Agent 每日图生成交易计划。
 7. 根据 tick 触发盘中图。
 8. 将盘中执行决策转成 `OrderIntent`。
 9. 执行硬风控。

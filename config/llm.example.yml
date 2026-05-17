@@ -1,6 +1,8 @@
-provider: google
-deep_model: gemini-2.5-pro
-quick_model: gemini-2.5-flash
-api_key_env: GOOGLE_API_KEY
-base_url: null
-reasoning_effort: high
+provider: deepseek
+deep_model: deepseek-v4-pro
+quick_model: deepseek-v4-flash
+api_key_env: DEEPSEEK_API_KEY
+base_url: "https://api.deepseek.com"
+reasoning_effort: null
+timeout_seconds: 120
+max_retries: 1

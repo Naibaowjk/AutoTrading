@@ -34,9 +34,10 @@ from autotrading.reporting import write_analysis_report, write_daily_report
 from autotrading.risk import RiskGateway, RiskLimits
 from autotrading.runtime.orchestrator import RuntimeOrchestrator
 from autotrading.web.app import create_status_app
-from tradingagents.futures.daily_graph import FuturesDailyDecision, run_daily_futures_graph
+from tradingagents.futures.daily_graph import FuturesDailyDecision
 from tradingagents.futures.intraday_graph import run_intraday_futures_graph
 from tradingagents.futures.models import FuturesInstrumentProfile, FuturesMarketContext
+from tradingagents.futures.multi_agent_graph import run_multi_agent_daily_futures_graph
 from tradingagents.futures.profiles import load_profile
 from tradingagents.futures.urea import (
     FuturesAccountContext,
@@ -389,6 +390,65 @@ def daily_analysis(
     typer.echo(f"log: {Path(log_dir) / (local_day + '.log')}")
 
 
+@app.command("agent-smoke")
+def agent_smoke(
+    output_dir: Path = typer.Option(Path("run/agent-smoke"), help="Output directory"),
+    llm_config: Path = typer.Option(Path("config/llm.yml"), help="LLM YAML config path"),
+    instrument_config: Path = typer.Option(
+        Path("config/instruments/urea.yml"),
+        help="Instrument YAML config path",
+    ),
+    trading_day: str | None = typer.Option(None, help="Trading day in YYYY-MM-DD. Defaults to Asia/Shanghai today."),
+    price: str = typer.Option(..., "--price", help="Latest futures price for offline agent smoke"),
+    previous_close: str | None = typer.Option(None, help="Previous close price"),
+) -> None:
+    instrument = load_instrument_config(instrument_config)
+    llm = load_llm_config(llm_config)
+    deep_llm, quick_llm = _create_llms(llm)
+    local_day = trading_day or _today_shanghai()
+    run_id = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%dT%H%M%S%z")
+    run_dir = output_dir / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    journal = JsonlEventJournal(run_dir / "events.jsonl")
+
+    market = FuturesMarketContext(
+        instrument_id=instrument.instrument_id,
+        trading_day=local_day,
+        last_price=Decimal(price),
+        previous_close=_optional_decimal(previous_close),
+        profile=_instrument_profile(instrument),
+    )
+    account = FuturesAccountContext(
+        equity=Decimal("20500000"),
+        available=Decimal("20500000"),
+        margin_used=Decimal("0"),
+    )
+    decision = run_multi_agent_daily_futures_graph(
+        market=market,
+        account=account,
+        deep_llm=deep_llm,
+        quick_llm=quick_llm,
+    )
+    journal.append(Event(type=EventType.AGENT_DECISION, payload=decision.model_dump(mode="json")))
+    outputs = write_analysis_report(
+        report_dir=run_dir / "reports",
+        report=_analysis_report_from_daily_decision(decision),
+        events=list(journal.read_all()),
+        run_id=run_id,
+    )
+    journal.append(
+        Event(
+            type=EventType.REPORT_WRITTEN,
+            payload={
+                "markdown_path": str(outputs.markdown_path),
+                "json_path": str(outputs.json_path),
+            },
+        )
+    )
+    typer.echo(f"agent smoke complete: {run_dir}")
+    typer.echo(f"report: {outputs.markdown_path}")
+
+
 @app.command("run-simnow")
 def run_simnow(
     runtime_config: Path = typer.Option(Path("config/runtime.yml"), help="Runtime YAML config path"),
@@ -433,7 +493,7 @@ def run_simnow(
             account = kwargs["account"]
             positions = kwargs.get("positions") or []
             position = _position_context_for_instrument(positions, instrument.instrument_id)
-            return run_daily_futures_graph(
+            return run_multi_agent_daily_futures_graph(
                 market=_market_context_from_tick(daily_tick, instrument),
                 account=_futures_account_context(account, position),
                 deep_llm=deep_llm,
@@ -686,7 +746,7 @@ def _attach_daemon_simnow_loop(
         account = kwargs["account"]
         positions = kwargs.get("positions") or []
         position = _position_context_for_instrument(positions, instrument.instrument_id)
-        return run_daily_futures_graph(
+        return run_multi_agent_daily_futures_graph(
             market=_market_context_from_tick(daily_tick, instrument),
             account=_futures_account_context(account, position),
             deep_llm=deep_llm,

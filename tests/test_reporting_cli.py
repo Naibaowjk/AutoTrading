@@ -11,6 +11,7 @@ from autotrading.reporting import write_analysis_report, write_daily_report
 from tradingagents.futures.daily_graph import FuturesDailyDecision
 from tradingagents.futures.urea import UreaDailyAnalysisReport
 from tradingagents.futures_schemas import (
+    FuturesAgentOpinion,
     FuturesDailyPlan,
     FuturesTriggerCondition,
 )
@@ -85,6 +86,16 @@ def test_write_analysis_report_creates_markdown_and_json(tmp_path):
     daily_decision = FuturesDailyDecision(
         instrument_id="UR609",
         trading_day="2026-05-12",
+        agent_opinions=[
+            FuturesAgentOpinion(
+                role="fundamental",
+                stance="偏多",
+                confidence=0.61,
+                key_points=["基差支撑"],
+                concerns=["库存"],
+                suggested_triggers=["last_price >= 1910"],
+            )
+        ],
         daily_plan=FuturesDailyPlan(
             instrument_id="UR609",
             bias="neutral",
@@ -126,6 +137,8 @@ def test_write_analysis_report_creates_markdown_and_json(tmp_path):
     markdown = outputs.markdown_path.read_text(encoding="utf-8")
     assert "尿素期货 LLM 多 Agent 分析报告" in markdown
     assert "DailyPlan" in markdown
+    assert "Agent opinions" in markdown
+    assert "fundamental" in markdown
     assert "Agent notes" in markdown
     assert "UR609" in outputs.json_path.read_text(encoding="utf-8")
 
@@ -359,7 +372,7 @@ enabled: true
     def fail_daily_graph(**kwargs):
         raise RuntimeError("LLM daily failure")
 
-    monkeypatch.setattr("autotrading.cli.run_daily_futures_graph", fail_daily_graph)
+    monkeypatch.setattr("autotrading.cli.run_multi_agent_daily_futures_graph", fail_daily_graph)
     runner = CliRunner()
 
     result = runner.invoke(
