@@ -321,16 +321,27 @@ ctp doctor
 
 它只查询，不会下单。只有这一步成功后，再进入完整自动交易闭环。
 
-### 第三步：离线测试多 Agent 模型端
+### 第三步：用 CTP 最新行情测试多 Agent 模型端
 
-这个命令不连接 CTP，只用本地价格和账户假设调用 DeepSeek 多 Agent，适合在 SimNow 不开放或网络不稳定时调试 Agent：
+默认命令会连接 SimNow/CTP，查询资金、持仓，订阅合约行情，拿到最新 tick 后再调用 DeepSeek 多 Agent。拿不到 CTP tick 时会失败，不会自动编一个价格：
 
 ```bash
 ./scripts/autotrading agent-smoke \
   --llm-config config/llm.yml \
+  --ctp-config config/ctp.yml \
   --instrument-config config/instruments/urea.yml \
-  --trading-day 2026-05-17 \
-  --price 1909
+  --trading-day 2026-05-17
+```
+
+只有明确做离线模型调试时，才使用手动价格：
+
+```bash
+./scripts/autotrading agent-smoke \
+  --market-source manual \
+  --price 1909 \
+  --llm-config config/llm.yml \
+  --instrument-config config/instruments/urea.yml \
+  --trading-day 2026-05-17
 ```
 
 它会执行：

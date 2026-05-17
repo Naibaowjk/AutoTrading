@@ -83,7 +83,10 @@ class CtpBrokerAdapter:
         self._gateway.connect()
 
     def disconnect(self) -> None:
-        self._gateway.disconnect()
+        try:
+            self._gateway.disconnect()
+        finally:
+            self._market_gateway.disconnect()
 
     def query_account(self) -> AccountSnapshot:
         return self._gateway.query_account()

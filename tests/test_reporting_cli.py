@@ -625,3 +625,38 @@ def test_ctp_positions_cli_prints_empty_positions(monkeypatch, tmp_path):
     assert "持仓" in result.stdout
     assert "无持仓" in result.stdout
     assert adapter.calls == ["connect", "query_positions", "disconnect"]
+
+
+def test_ctp_quote_cli_queries_market_tick_without_trader_login(monkeypatch, tmp_path):
+    config_path = tmp_path / "ctp.yml"
+    write_ctp_config(config_path)
+
+    class FakeQuoteAdapter:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def subscribe_market_data(self, instrument_ids: list[str]) -> None:
+            self.calls.append(f"subscribe_market_data:{','.join(instrument_ids)}")
+
+        def latest_tick(self, instrument_id: str) -> MarketTickSnapshot:
+            self.calls.append(f"latest_tick:{instrument_id}")
+            return MarketTickSnapshot(
+                instrument_id=instrument_id,
+                trading_day="20260517",
+                update_time="10:15:00",
+                last_price=Decimal("1917"),
+            )
+
+        def disconnect(self) -> None:
+            self.calls.append("disconnect")
+
+    adapter = FakeQuoteAdapter()
+    monkeypatch.setattr("autotrading.cli._make_ctp_adapter", lambda config: adapter)
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["ctp", "quote", "--config", str(config_path), "--instrument-id", "UR609"])
+
+    assert result.exit_code == 0
+    assert "行情快照" in result.stdout
+    assert "最新价: 1917" in result.stdout
+    assert adapter.calls == ["subscribe_market_data:UR609", "latest_tick:UR609", "disconnect"]

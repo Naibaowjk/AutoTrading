@@ -67,6 +67,11 @@ class AccountSource(StrEnum):
     CTP = "ctp"
 
 
+class MarketSource(StrEnum):
+    CTP = "ctp"
+    MANUAL = "manual"
+
+
 @app.command()
 def doctor() -> None:
     typer.echo("autotrading environment ok")
@@ -127,6 +132,25 @@ def ctp_account(config: Path = typer.Option(..., "--config", help="CTP YAML conf
 def ctp_positions(config: Path = typer.Option(..., "--config", help="CTP YAML config path")) -> None:
     positions = _run_ctp_query(config, lambda adapter: adapter.query_positions())
     _print_position_snapshots(positions)
+
+
+@ctp_app.command("quote")
+def ctp_quote(
+    config: Path = typer.Option(..., "--config", help="CTP YAML config path"),
+    instrument_id: str = typer.Option(..., "--instrument-id", help="Instrument id, for example UR609"),
+) -> None:
+    ctp_config = load_ctp_config(config)
+    adapter = _make_ctp_adapter(ctp_config)
+    try:
+        adapter.subscribe_market_data([instrument_id])
+        tick = _wait_for_latest_tick(adapter, instrument_id, timeout_seconds=ctp_config.query_timeout_seconds)
+    except Exception as exc:
+        typer.echo("ctp quote failed")
+        typer.echo(f"error: {_text_preview(exc, limit=500)}")
+        raise typer.Exit(code=1)
+    finally:
+        adapter.disconnect()
+    _print_market_tick(tick)
 
 
 @daemon_app.command("status")
@@ -394,12 +418,18 @@ def daily_analysis(
 def agent_smoke(
     output_dir: Path = typer.Option(Path("run/agent-smoke"), help="Output directory"),
     llm_config: Path = typer.Option(Path("config/llm.yml"), help="LLM YAML config path"),
+    ctp_config: Path = typer.Option(Path("config/ctp.yml"), help="CTP YAML config path"),
     instrument_config: Path = typer.Option(
         Path("config/instruments/urea.yml"),
         help="Instrument YAML config path",
     ),
     trading_day: str | None = typer.Option(None, help="Trading day in YYYY-MM-DD. Defaults to Asia/Shanghai today."),
-    price: str = typer.Option(..., "--price", help="Latest futures price for offline agent smoke"),
+    market_source: MarketSource = typer.Option(
+        MarketSource.CTP,
+        "--market-source",
+        help="Market source: ctp uses SimNow/latest CTP tick; manual requires --price.",
+    ),
+    price: str | None = typer.Option(None, "--price", help="Manual latest futures price when --market-source manual"),
     previous_close: str | None = typer.Option(None, help="Previous close price"),
 ) -> None:
     instrument = load_instrument_config(instrument_config)
@@ -411,41 +441,84 @@ def agent_smoke(
     run_dir.mkdir(parents=True, exist_ok=True)
     journal = JsonlEventJournal(run_dir / "events.jsonl")
 
-    market = FuturesMarketContext(
-        instrument_id=instrument.instrument_id,
-        trading_day=local_day,
-        last_price=Decimal(price),
-        previous_close=_optional_decimal(previous_close),
-        profile=_instrument_profile(instrument),
-    )
-    account = FuturesAccountContext(
-        equity=Decimal("20500000"),
-        available=Decimal("20500000"),
-        margin_used=Decimal("0"),
-    )
-    decision = run_multi_agent_daily_futures_graph(
-        market=market,
-        account=account,
-        deep_llm=deep_llm,
-        quick_llm=quick_llm,
-    )
-    journal.append(Event(type=EventType.AGENT_DECISION, payload=decision.model_dump(mode="json")))
-    outputs = write_analysis_report(
-        report_dir=run_dir / "reports",
-        report=_analysis_report_from_daily_decision(decision),
-        events=list(journal.read_all()),
-        run_id=run_id,
-    )
-    journal.append(
-        Event(
-            type=EventType.REPORT_WRITTEN,
-            payload={
-                "markdown_path": str(outputs.markdown_path),
-                "json_path": str(outputs.json_path),
-            },
+    broker: CtpBrokerAdapter | None = None
+    try:
+        if market_source == MarketSource.CTP:
+            ctp = load_ctp_config(ctp_config)
+            broker = _make_ctp_adapter(ctp)
+            try:
+                broker.connect()
+                account_snapshot = broker.query_account()
+                positions = broker.query_positions()
+                journal.append(Event(type=EventType.ACCOUNT, payload=account_snapshot.model_dump(mode="json")))
+                for position in positions:
+                    journal.append(Event(type=EventType.POSITION, payload=position.model_dump(mode="json")))
+                broker.subscribe_market_data([instrument.instrument_id])
+                tick = _wait_for_latest_tick(
+                    broker,
+                    instrument.instrument_id,
+                    timeout_seconds=ctp.query_timeout_seconds,
+                )
+                journal.append(Event(type=EventType.MARKET_TICK, payload=tick.model_dump(mode="json")))
+            finally:
+                if broker is not None:
+                    broker.disconnect()
+            position = _position_context_for_instrument(positions, instrument.instrument_id)
+            market = _market_context_from_tick(tick, instrument)
+            account = _futures_account_context(account_snapshot, position)
+        else:
+            if price is None:
+                typer.echo("--price is required when --market-source manual")
+                raise typer.Exit(code=2)
+            tick = MarketTickSnapshot(
+                instrument_id=instrument.instrument_id,
+                trading_day=local_day,
+                update_time="manual",
+                last_price=Decimal(price),
+            )
+            journal.append(Event(type=EventType.MARKET_TICK, payload={**tick.model_dump(mode="json"), "source": "manual"}))
+            market = FuturesMarketContext(
+                instrument_id=instrument.instrument_id,
+                trading_day=local_day,
+                last_price=Decimal(price),
+                previous_close=_optional_decimal(previous_close),
+                profile=_instrument_profile(instrument),
+            )
+            account = FuturesAccountContext(
+                equity=Decimal("20500000"),
+                available=Decimal("20500000"),
+                margin_used=Decimal("0"),
+            )
+        decision = run_multi_agent_daily_futures_graph(
+            market=market,
+            account=account,
+            deep_llm=deep_llm,
+            quick_llm=quick_llm,
         )
-    )
+        journal.append(Event(type=EventType.AGENT_DECISION, payload=decision.model_dump(mode="json")))
+        outputs = write_analysis_report(
+            report_dir=run_dir / "reports",
+            report=_analysis_report_from_daily_decision(decision),
+            events=list(journal.read_all()),
+            run_id=run_id,
+        )
+        journal.append(
+            Event(
+                type=EventType.REPORT_WRITTEN,
+                payload={
+                    "markdown_path": str(outputs.markdown_path),
+                    "json_path": str(outputs.json_path),
+                },
+            )
+        )
+    except Exception as exc:
+        journal.append(Event(type=EventType.RUNTIME_ERROR, payload={"stage": "agent_smoke", "error": str(exc)}))
+        typer.echo(f"agent smoke failed: {_text_preview(exc, limit=500)}")
+        typer.echo(f"run: {run_dir}")
+        raise typer.Exit(code=1)
     typer.echo(f"agent smoke complete: {run_dir}")
+    typer.echo(f"market source: {market_source.value}")
+    typer.echo(f"last price: {market.last_price}")
     typer.echo(f"report: {outputs.markdown_path}")
 
 
@@ -858,6 +931,18 @@ def _print_position_snapshots(positions: list[PositionSnapshot]) -> None:
                 ]
             )
         )
+
+
+def _print_market_tick(tick: MarketTickSnapshot) -> None:
+    typer.echo("行情快照")
+    typer.echo(f"合约: {tick.instrument_id}")
+    typer.echo(f"交易日: {tick.trading_day}")
+    typer.echo(f"更新时间: {tick.update_time}")
+    typer.echo(f"最新价: {_format_decimal(tick.last_price)}")
+    typer.echo(f"买一: {_format_decimal(tick.bid_price_1)}")
+    typer.echo(f"卖一: {_format_decimal(tick.ask_price_1)}")
+    typer.echo(f"成交量: {tick.volume if tick.volume is not None else '-'}")
+    typer.echo(f"持仓量: {_format_decimal(tick.open_interest)}")
 
 
 def _format_decimal(value: Decimal | None) -> str:

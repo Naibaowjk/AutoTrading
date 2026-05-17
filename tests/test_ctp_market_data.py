@@ -22,12 +22,13 @@ def make_ctp_config() -> CtpConfig:
 class FakeMarketGateway:
     def __init__(self) -> None:
         self.subscriptions: list[str] = []
+        self.disconnected = False
 
     def connect(self) -> None:
         return None
 
     def disconnect(self) -> None:
-        return None
+        self.disconnected = True
 
     def subscribe_market_data(self, instrument_ids: list[str]) -> None:
         self.subscriptions.extend(instrument_ids)
@@ -51,6 +52,17 @@ def test_ctp_adapter_delegates_market_data_subscription() -> None:
 
     assert market.subscriptions == ["UR609"]
     assert tick.last_price == Decimal("1909")
+
+
+def test_ctp_adapter_disconnects_market_gateway() -> None:
+    trader = FakeMarketGateway()
+    market = FakeMarketGateway()
+    adapter = CtpBrokerAdapter(make_ctp_config(), gateway=trader, market_gateway=market)
+
+    adapter.disconnect()
+
+    assert trader.disconnected is True
+    assert market.disconnected is True
 
 
 class FakeMdApi:
