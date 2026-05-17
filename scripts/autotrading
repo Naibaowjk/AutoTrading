@@ -20,4 +20,14 @@ fi
 export PYTHONPATH="$ROOT_DIR/TradingAgents${PYTHONPATH:+:$PYTHONPATH}"
 
 cd "$ROOT_DIR"
+if ! "$CONDA_BIN" run --no-capture-output -n "$ENV_NAME" python - <<'PY' >/dev/null 2>&1
+import langchain_core
+PY
+then
+  echo "Missing Python dependency: langchain_core" >&2
+  echo "Run: ./scripts/bootstrap-conda.sh" >&2
+  echo "Or: conda run --no-capture-output -n $ENV_NAME python -m pip install -e ./TradingAgents" >&2
+  exit 1
+fi
+
 exec "$CONDA_BIN" run --no-capture-output -n "$ENV_NAME" python -m autotrading.cli "$@"

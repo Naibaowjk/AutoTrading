@@ -6,3 +6,16 @@ def test_script_entrypoint_adds_tradingagents_to_pythonpath() -> None:
 
     assert "TradingAgents" in text
     assert "PYTHONPATH" in text
+
+
+def test_script_entrypoint_preflights_langchain_dependency() -> None:
+    text = Path("scripts/autotrading").read_text(encoding="utf-8")
+
+    assert "import langchain_core" in text
+    assert "./scripts/bootstrap-conda.sh" in text
+
+
+def test_bootstrap_reinstalls_editable_project_and_tradingagents_dependencies() -> None:
+    text = Path("scripts/bootstrap-conda.sh").read_text(encoding="utf-8")
+
+    assert 'python -m pip install -e "$ROOT_DIR[dev,ctp]" -e "$ROOT_DIR/TradingAgents"' in text

@@ -19,4 +19,7 @@ else
   "$CONDA_BIN" env create -n "$ENV_NAME" -f "$ROOT_DIR/environment.yml"
 fi
 
+"$CONDA_BIN" run --no-capture-output -n "$ENV_NAME" \
+  python -m pip install -e "$ROOT_DIR[dev,ctp]" -e "$ROOT_DIR/TradingAgents"
+
 echo "Conda environment ready: $ENV_NAME"
