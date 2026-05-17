@@ -17,5 +17,7 @@ if [ -z "${GOOGLE_API_KEY:-}" ] && [ -f "$ROOT_DIR/api_key" ]; then
   export GOOGLE_API_KEY="$(tr -d '\r\n' < "$ROOT_DIR/api_key")"
 fi
 
+export PYTHONPATH="$ROOT_DIR/TradingAgents${PYTHONPATH:+:$PYTHONPATH}"
+
 cd "$ROOT_DIR"
 exec "$CONDA_BIN" run --no-capture-output -n "$ENV_NAME" python -m autotrading.cli "$@"
